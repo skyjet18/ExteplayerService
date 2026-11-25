@@ -1,0 +1,15 @@
+*.la
+*.lo
+*.o
+*.pyc
+.deps/
+.libs/
+__pycache__/
+autom4te.cache/
+config.h
+config.log
+config.status
+configure~
+libtool
+Makefile
+stamp-h1

@@ -1,0 +1,82 @@
+# ExteplayerService
+
+ExteplayerService is a small Enigma2 SystemPlugin that registers service type
+`5002` and delegates playback to `exteplayer3`.
+
+Most behavior is implemented in Python. The native extension only adapts the
+Enigma2 service interfaces, EPG objects, events, and Pango subtitle output.
+
+## Features
+
+- Per-playback exteplayer3 argument vectors, passed without a shell.
+- Pause, resume, seek, fast-forward, duration, and position reporting.
+- Audio and subtitle track discovery and selection.
+- Text subtitle messages read from exteplayer3 and forwarded to Enigma2.
+- Now/next EPG lookup when the caller supplies an existing service reference.
+- Movie-list action and a small availability/debug screen.
+
+The plugin does not inspect subtitle files, parse SRT files, explore HLS master
+playlists, replace ServiceMP3, or support GstPlayer.
+
+## Python API
+
+```python
+from Plugins.SystemPlugins.ExteplayerService import makeServiceReference
+
+ref = makeServiceReference(
+		"https://example.invalid/live.m3u8",
+		["-u", "Example client", "-a", "1"],
+)
+session.nav.playService(ref)
+```
+
+The executable and URL are not part of `argv`. The actual process vector is:
+
+```text
+exteplayer3 URL argv[0] argv[1] ...
+```
+
+Each argument must be a string without NUL characters. Arguments are passed as
+individual `exec` vector elements and are never interpreted by a shell.
+
+To retain SID/TSID/ONID information for EPG lookup, pass the original service:
+
+```python
+ref = makeServiceReference(url, arguments, base_ref=original_ref)
+```
+
+References created by this API are runtime-only and one-shot. Playback consumes
+the associated request, so they must not be saved in bouquets or reused.
+
+## Subtitles
+
+Only subtitle data produced by exteplayer3 is supported. The plugin requests the
+player's subtitle list, selects a player track, receives `s_a` timed-text JSON
+messages, applies Enigma2's Pango subtitle delay, and forwards the text to the
+active Enigma2 subtitle widget. It performs no filesystem subtitle discovery.
+
+## Build
+
+Requirements:
+
+- An Enigma2 SDK providing `enigma2.pc` and headers.
+- Python 3 development headers and the matching `python3-config` or
+	`python-config` helper.
+- Autoconf, Automake, Libtool, pkg-config, and a C++11 compiler.
+
+```sh
+./autogen.sh
+./configure
+make
+make check
+make install DESTDIR=/path/to/staging
+```
+
+For cross builds, set `PKG_CONFIG`, `PKG_CONFIG_PATH`, and `PYTHON_CONFIG` to
+the target SDK tools.
+
+## Compatibility
+
+The plugin uses service type `5002`, matching ServiceApp's ServiceExtEplayer3.
+It must not be installed alongside the original ServiceApp because both plugins
+register the same service type.
