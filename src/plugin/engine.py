@@ -1,3 +1,5 @@
+import traceback
+
 from enigma import eConsoleAppContainer, eEnv, eTimer
 
 from . import protocol
@@ -33,9 +35,13 @@ class PlayerEngine:
 		self.subtitles_enabled = False
 		self.subtitle_messages = []
 		self.visible_subtitle = None
+		self._closed = False
+		self.controller = getattr(request, "controller", None)
+		if self.controller is not None:
+			self.controller._attach(self)
 
 	def start(self):
-		if self.console is not None:
+		if self._closed or self.console is not None:
 			return -1
 		self.console = self.console_factory()
 		self.console.stderrAvail.append(self._stderrAvail)
@@ -58,6 +64,7 @@ class PlayerEngine:
 		return 0
 
 	def close(self):
+		self._detachController()
 		self.poll_timer.stop()
 		self.stop_timer.stop()
 		if self.console is not None:
@@ -117,8 +124,17 @@ class PlayerEngine:
 			self._handleMessage(message)
 
 	def _handleMessage(self, message):
-		key = next(iter(message))
-		value = message[key]
+		for key, value in message.items():
+			if self._closed or self.bridge is None:
+				break
+			try:
+				self._handleValue(key, value)
+			except (AttributeError, TypeError, ValueError, OverflowError):
+				traceback.print_exc()
+			if self.controller is not None:
+				self.controller._notify(key, value)
+
+	def _handleValue(self, key, value):
 		if key == "PLAYBACK_PLAY" and self._success(value):
 			self.started = True
 			self.bridge.emit("start")
@@ -221,7 +237,13 @@ class PlayerEngine:
 		if self.bridge is not None:
 			self.bridge.emit("stop" if self.stopping or retval == 0 else "error")
 
+	def _detachController(self):
+		self._closed = True
+		if self.controller is not None:
+			self.controller._detach()
+
 	def _detachConsole(self):
+		self._detachController()
 		if self.console is None:
 			return
 		if self._stderrAvail in self.console.stderrAvail:

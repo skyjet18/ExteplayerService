@@ -3,6 +3,9 @@ import os
 import sys
 import types
 import unittest
+from unittest import mock
+
+from test_api import FakeServiceReference
 
 
 ROOT = os.path.dirname(os.path.dirname(__file__))
@@ -71,7 +74,7 @@ class EngineTest(unittest.TestCase):
 			eConsoleAppContainer=FakeConsole,
 			eEnv=types.SimpleNamespace(resolve=lambda value: "/usr/bin/exteplayer3"),
 			eTimer=FakeTimer,
-			eServiceReference=object,
+			eServiceReference=FakeServiceReference,
 		)
 		sys.modules["enigma"] = fake_enigma
 		cls.engine_module = importlib.import_module("plugin.engine")
@@ -82,11 +85,176 @@ class EngineTest(unittest.TestCase):
 		engine = self.engine_module.PlayerEngine(bridge, request, console_factory=FakeConsole, timer_factory=FakeTimer)
 		return engine, bridge
 
+	def makeControlledEngine(self, subscriptions=()):
+		api = importlib.import_module("plugin.api")
+		ref = api.makeServiceReference("https://example.test/live")
+		controller = api.getController(ref)
+		for key, callback in subscriptions:
+			controller.subscribe(key, callback)
+		request = api.consumeRequest(ref.getPath())
+		engine = self.engine_module.PlayerEngine(
+			FakeBridge(), request, console_factory=FakeConsole, timer_factory=FakeTimer)
+		self.addCleanup(engine.close)
+		self.assertIs(api.getController(ref), controller)
+		return engine, controller
+
+	def test_custom_commands_follow_player_lifecycle(self):
+		feedback = []
+		engine, controller = self.makeControlledEngine((("FINAL", lambda key, value: feedback.append(value)),))
+		self.assertEqual(controller.sendCommand("j"), -1)
+		self.assertEqual(engine.start(), 0)
+		for command in ("j", "custom\n", "one\ntwo"):
+			self.assertEqual(controller.sendCommand(command), 0)
+		self.assertEqual(engine.console.writes, ["j\n", "custom\n", "one\ntwo\n"])
+		engine.console.active = False
+		self.assertEqual(controller.sendCommand("j"), -1)
+		engine.console.active = True
+		engine.stop()
+		self.assertEqual(controller.sendCommand("j"), -1)
+		engine._stderrAvail(b'{"FINAL":42}\n')
+		self.assertEqual(feedback, [42])
+		engine._appClosed(0)
+		self.assertEqual(controller.sendCommand("j"), -1)
+		engine._stderrAvail(b'{"FINAL":43}\n')
+		self.assertEqual(feedback, [42])
+		with self.assertRaises(RuntimeError):
+			controller.subscribe("FINAL", lambda key, value: None)
+
+	def test_failed_launch_and_natural_exit_detach_controllers(self):
+		engine, controller = self.makeControlledEngine()
+		with mock.patch.object(FakeConsole, "execute", return_value=1):
+			self.assertEqual(engine.start(), -1)
+		self.assertEqual(controller.sendCommand("j"), -1)
+		self.assertIn("error", engine.bridge.events)
+		self.assertEqual(engine.start(), -1)
+		for retval in (0, 1):
+			with self.subTest(retval=retval):
+				engine, controller = self.makeControlledEngine()
+				engine.start()
+				engine._appClosed(retval)
+				self.assertEqual(controller.sendCommand("j"), -1)
+				with self.assertRaises(RuntimeError):
+					controller.subscribe("J", lambda key, value: None)
+
 	def test_start_uses_exact_argument_vector(self):
 		engine, bridge = self.makeEngine()
 		self.assertEqual(engine.start(), 0)
 		self.assertEqual(engine.console.executed, (
 			"/usr/bin/exteplayer3", "https://example.test/live", "-u", "Agent; $(touch /tmp/no)"))
+
+	def test_feedback_includes_known_unknown_and_multiple_keys(self):
+		feedback = []
+		def callback(key, value):
+			feedback.append((key, value))
+		keys = ("PLAYBACK_PLAY", "J", "CUSTOM", "LIST", "EMPTY")
+		engine, controller = self.makeControlledEngine(tuple((key, callback) for key in keys))
+		engine.start()
+		engine._stderrAvail(b'{"PLAYBACK_PLAY":{"sts":0},"J":{"ms":1200},"CUSTOM":"answer","LIST":[1,2],"EMPTY":null}\n')
+		self.assertTrue(engine.started)
+		self.assertEqual(engine.position_ms, 1200)
+		self.assertIn("start", engine.bridge.events)
+		self.assertEqual(feedback, [
+			("PLAYBACK_PLAY", {"sts": 0}), ("J", {"ms": 1200}),
+			("CUSTOM", "answer"), ("LIST", [1, 2]), ("EMPTY", None)])
+		controller.unsubscribe("CUSTOM", callback)
+		engine._stderrAvail(b'{"CUSTOM":"ignored"}\n')
+		self.assertEqual(len(feedback), 5)
+
+	def test_callbacks_can_send_commands_after_builtin_updates(self):
+		engine, controller = self.makeControlledEngine()
+		results = []
+		def callback(key, value):
+			results.append((engine.started, controller.sendCommand("custom")))
+		controller.subscribe("PLAYBACK_PLAY", callback)
+		engine.start()
+		engine._stderrAvail(b'{"PLAYBACK_PLAY":{"sts":0}}\n')
+		self.assertEqual(results, [(True, 0)])
+		self.assertEqual(engine.console.writes[-1], "custom\n")
+
+	def test_callback_errors_are_isolated_and_values_are_shared(self):
+		engine, controller = self.makeControlledEngine()
+		feedback = []
+		def failing(key, value):
+			raise RuntimeError("subscriber failed")
+		def mutating(key, value):
+			feedback.append(value)
+			value["ms"] = -1
+		controller.subscribe("J", failing)
+		controller.subscribe("J", mutating)
+		controller.subscribe("J", lambda key, value: feedback.append(value))
+		engine.start()
+		with mock.patch("plugin.api.traceback.print_exc") as reported:
+			engine._stderrAvail(b'{"J":{"ms":1200}}\n')
+			reported.assert_called_once()
+		self.assertEqual(engine.position_ms, 1200)
+		self.assertEqual(feedback, [{"ms": -1}, {"ms": -1}])
+		self.assertIs(feedback[0], feedback[1])
+
+	def test_malformed_known_value_still_delivers_feedback(self):
+		feedback = []
+		engine, controller = self.makeControlledEngine()
+		for key in ("J", "CUSTOM"):
+			controller.subscribe(key, lambda key, value: feedback.append((key, value)))
+		engine.start()
+		with mock.patch("plugin.engine.traceback.print_exc") as reported:
+			engine._stderrAvail(b'{"J":null,"CUSTOM":true}\n')
+			reported.assert_called_once()
+		self.assertEqual(feedback, [("J", None), ("CUSTOM", True)])
+
+	def test_unsubscribe_during_dispatch_is_safe(self):
+		engine, controller = self.makeControlledEngine()
+		feedback = []
+		def first(key, value):
+			feedback.append("first")
+			controller.unsubscribe(key, first)
+			controller.unsubscribe(key, second)
+		def second(key, value):
+			feedback.append("second")
+		controller.subscribe("CUSTOM", first)
+		controller.subscribe("CUSTOM", second)
+		controller.subscribe("CUSTOM", lambda key, value: feedback.append("last"))
+		engine.start()
+		engine._stderrAvail(b'{"CUSTOM":1}\n{"CUSTOM":2}\n')
+		self.assertEqual(feedback, ["first", "last", "last"])
+
+	def test_close_during_callback_stops_remaining_feedback(self):
+		engine, controller = self.makeControlledEngine()
+		feedback = []
+		controller.subscribe("J", lambda key, value: engine.close())
+		controller.subscribe("J", lambda key, value: feedback.append(value))
+		controller.subscribe("CUSTOM", lambda key, value: feedback.append(value))
+		engine.start()
+		console = engine.console
+		engine._stderrAvail(b'{"J":{"ms":1200},"PLAYBACK_PAUSE":{"sts":0},"CUSTOM":1}\n{"CUSTOM":2}\n')
+		self.assertEqual(feedback, [])
+		self.assertFalse(engine.paused)
+		self.assertIsNone(engine.console)
+		self.assertEqual(console.stderrAvail, [])
+		self.assertEqual(console.appClosed, [])
+		self.assertEqual(controller.sendCommand("j"), -1)
+		with self.assertRaises(RuntimeError):
+			controller.subscribe("J", lambda key, value: None)
+
+	def test_multiple_players_have_independent_control_and_feedback(self):
+		first, first_controller = self.makeControlledEngine()
+		second, second_controller = self.makeControlledEngine()
+		first_feedback = []
+		second_feedback = []
+		first_controller.subscribe("CUSTOM", lambda key, value: first_feedback.append(value))
+		second_controller.subscribe("CUSTOM", lambda key, value: second_feedback.append(value))
+		first.start()
+		second.start()
+		first_controller.sendCommand("first")
+		second_controller.sendCommand("second")
+		self.assertEqual(first.console.writes, ["first\n"])
+		self.assertEqual(second.console.writes, ["second\n"])
+		first._stderrAvail(b'{"CUSTOM":1}\n')
+		second._stderrAvail(b'{"CUSTOM":2}\n')
+		first.close()
+		self.assertEqual(first_controller.sendCommand("first"), -1)
+		self.assertEqual(second_controller.sendCommand("second"), 0)
+		self.assertEqual(first_feedback, [1])
+		self.assertEqual(second_feedback, [2])
 
 	def test_http_request_forwards_decoded_argument_vector(self):
 		api = importlib.import_module("plugin.api")

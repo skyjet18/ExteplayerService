@@ -48,6 +48,58 @@ ref = makeServiceReference(url, arguments, base_ref=original_ref)
 References created by this API are runtime-only and one-shot. Playback consumes
 the associated request, so they must not be saved in bouquets or reused.
 
+## Player Control and Feedback
+
+Use `getController(ref)` with a reference returned by `makeServiceReference()`
+to send player commands and subscribe to parsed JSON response keys:
+
+```python
+from Plugins.SystemPlugins.ExteplayerService import makeServiceReference, getController
+
+ref = makeServiceReference("https://example.invalid/live.m3u8")
+controller = getController(ref)
+
+def on_response(key, value):
+	print(key, value)
+
+def on_started(key, value):
+	if value.get("sts") == 0:
+		controller.sendCommand("j")
+
+controller.subscribe("J", on_response)
+controller.subscribe("PLAYBACK_LENGTH", on_response)
+controller.subscribe("PLAYBACK_PLAY", on_started)
+session.nav.playService(ref)
+```
+
+`sendCommand(command)` writes the supplied string to player stdin, appending a
+newline only when missing. It returns `0` when accepted and `-1` before launch,
+while stopping, or after closure. Commands are not queued. Empty commands, NUL
+characters, and non-string inputs are rejected. The command must be supported
+by the installed exteplayer3; successful writing does not imply player success.
+
+`subscribe(key, callback)` accepts any JSON key, including keys unknown to the
+plugin. Each callback receives `(key, value)` after built-in handling, with a
+shared parsed value. Treat values as read-only: mutations are visible to later
+callbacks. All keys in multi-key messages are dispatched.
+Duplicate subscriptions are ignored. Remove a subscription using
+`controller.unsubscribe("J", on_response)`; removal is idempotent. Callback
+exceptions are reported without stopping other subscribers or player updates.
+
+Register subscriptions before playback to receive startup responses. Previously
+received messages are not replayed, and polling may produce responses with the
+same key: subscriptions do not correlate a response to a particular command.
+All control operations and callbacks run on Enigma's main thread. Callbacks must
+not block; they may send commands or unsubscribe.
+
+Each controller belongs to one playback request. Lookup remains available after
+the request token is consumed while the request, engine, or caller retains the
+controller. Launch failure, process exit, or service closure clears subscriptions
+and permanently closes the controller. Graceful stop rejects new commands but
+still delivers final responses until process exit. Subscribing after closure
+raises `RuntimeError`. `getController()` returns `None` for direct media references,
+persistent HTTP requests, and unknown tokens; controllers are not serialized.
+
 ## Persistent Bouquet Requests
 
 `makeRequestUrl(url, argv=())` returns a reusable `http://exteplayerservice/XXX`

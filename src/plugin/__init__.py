@@ -11,4 +11,9 @@ def makeRequestUrl(*args, **kwargs):
 	return make_url(*args, **kwargs)
 
 
-__all__ = ("SERVICE_TYPE", "makeServiceReference", "makeRequestUrl")
+def getController(*args, **kwargs):
+	from .api import getController as get_controller
+	return get_controller(*args, **kwargs)
+
+
+__all__ = ("SERVICE_TYPE", "makeServiceReference", "makeRequestUrl", "getController")

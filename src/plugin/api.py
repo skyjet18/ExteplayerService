@@ -1,8 +1,11 @@
 import base64
 import json
 import re
+import traceback
+import weakref
 from dataclasses import dataclass
 from threading import RLock
+from typing import Optional
 from uuid import uuid4
 
 from enigma import eServiceReference
@@ -13,7 +16,65 @@ _REQUEST_SCHEME = "exteplayerservice://"
 _HTTP_REQUEST_SCHEME = "http://exteplayerservice/"
 _request_lock = RLock()
 _requests = {}
+_controllers = weakref.WeakValueDictionary()
 _debug = False
+
+
+class PlayerController:
+	def __init__(self):
+		self._engine = None
+		self._closed = False
+		self._subscriptions = {}
+
+	def sendCommand(self, command):
+		command = _validate_text(command, "command")
+		if not command:
+			raise ValueError("command must not be empty")
+		engine = self._engine() if self._engine is not None else None
+		if self._closed or engine is None or engine.stopping:
+			return -1
+		if not command.endswith("\n"):
+			command += "\n"
+		return engine._write(command)
+
+	def subscribe(self, key, callback):
+		if not isinstance(key, str):
+			raise TypeError("key must be a string")
+		if not callable(callback):
+			raise TypeError("callback must be callable")
+		if self._closed:
+			raise RuntimeError("player controller is closed")
+		callbacks = self._subscriptions.setdefault(key, [])
+		if callback not in callbacks:
+			callbacks.append(callback)
+
+	def unsubscribe(self, key, callback):
+		callbacks = self._subscriptions.get(key, [])
+		if callback in callbacks:
+			callbacks.remove(callback)
+		if not callbacks:
+			self._subscriptions.pop(key, None)
+
+	def _attach(self, engine):
+		if self._closed or self._engine is not None:
+			raise RuntimeError("player controller is already attached or closed")
+		self._engine = weakref.ref(engine)
+
+	def _detach(self):
+		self._closed = True
+		self._engine = None
+		self._subscriptions.clear()
+
+	def _notify(self, key, value):
+		for callback in tuple(self._subscriptions.get(key, ())):
+			if self._closed:
+				break
+			if callback not in self._subscriptions.get(key, ()):
+				continue
+			try:
+				callback(key, value)
+			except Exception:
+				traceback.print_exc()
 
 
 @dataclass(frozen=True)
@@ -21,6 +82,7 @@ class PlaybackRequest:
 	url: str
 	argv: tuple
 	debug: bool
+	controller: Optional[PlayerController] = None
 
 
 def setDebug(enabled):
@@ -56,9 +118,19 @@ def makeServiceReference(url, argv=(), base_ref=None, name=None):
 	if name:
 		ref.setName(name)
 
+	controller = PlayerController()
 	with _request_lock:
-		_requests[token] = PlaybackRequest(url, argv, _debug)
+		_requests[token] = PlaybackRequest(url, argv, _debug, controller)
+		_controllers[token] = controller
 	return ref
+
+
+def getController(ref):
+	path = ref.getPath()
+	if not isinstance(path, str) or not path.startswith(_REQUEST_SCHEME):
+		return None
+	with _request_lock:
+		return _controllers.get(path[len(_REQUEST_SCHEME):])
 
 
 def makeRequestUrl(url, argv=()):

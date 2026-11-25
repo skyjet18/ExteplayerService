@@ -1,10 +1,12 @@
 import base64
+import gc
 import importlib
 import json
 import os
 import sys
 import types
 import unittest
+import weakref
 
 
 ROOT = os.path.dirname(os.path.dirname(__file__))
@@ -158,6 +160,67 @@ class RequestApiTest(unittest.TestCase):
 		for path in (None, 1, "", "bad\0path", "exteplayerservice://", "exteplayerservice://unknown"):
 			with self.subTest(path=path):
 				self.assertIsNone(self.api.consumeRequest(path))
+
+
+	def test_controller_lookup_survives_request_consumption(self):
+		package = importlib.import_module("plugin")
+		self.assertIn("getController", package.__all__)
+		ref = self.api.makeServiceReference("https://example.test/live")
+		controller = package.getController(ref)
+		request = self.api.consumeRequest(ref.getPath())
+		self.assertIs(request.controller, controller)
+		self.assertIs(self.api.getController(ref), controller)
+		self.assertEqual(controller.sendCommand("j"), -1)
+		self.assertIsNone(self.api.consumeRequest(ref.getPath()))
+
+	def test_controllers_are_per_request_and_weakly_registered(self):
+		first = self.api.makeServiceReference("url")
+		second = self.api.makeServiceReference("url")
+		controller = self.api.getController(first)
+		self.assertIsNot(controller, self.api.getController(second))
+		weak_controller = weakref.ref(controller)
+		request = self.api.consumeRequest(first.getPath())
+		del request, controller
+		gc.collect()
+		self.assertIsNone(weak_controller())
+		self.assertIsNone(self.api.getController(first))
+		self.api.consumeRequest(second.getPath())
+
+	def test_non_token_requests_have_no_controller(self):
+		for path in ("url", self.api.makeRequestUrl("url"), "exteplayerservice://unknown"):
+			ref = FakeServiceReference(5002, 0, path)
+			self.assertIsNone(self.api.getController(ref))
+		self.assertIsNone(self.api.PlaybackRequest("url", (), False).controller)
+
+
+	def test_controller_subscription_validation_and_duplicates(self):
+		controller = self.api.PlayerController()
+		feedback = []
+		def callback(key, value):
+			feedback.append((key, value))
+		controller.subscribe("", callback)
+		controller.subscribe("", callback)
+		controller._notify("", {"answer": 42})
+		self.assertEqual(feedback, [("", {"answer": 42})])
+		controller.unsubscribe("", callback)
+		controller.unsubscribe("", callback)
+		controller._notify("", None)
+		self.assertEqual(len(feedback), 1)
+		with self.assertRaises(TypeError):
+			controller.subscribe(1, callback)
+		with self.assertRaises(TypeError):
+			controller.subscribe("key", None)
+		controller._detach()
+		with self.assertRaises(RuntimeError):
+			controller.subscribe("key", callback)
+		self.assertEqual(controller.sendCommand("j"), -1)
+
+	def test_controller_command_validation(self):
+		controller = self.api.PlayerController()
+		for command, error in ((None, TypeError), (b"j", TypeError), ("", ValueError), ("j\0", ValueError)):
+			with self.subTest(command=command):
+				with self.assertRaises(error):
+					controller.sendCommand(command)
 
 
 if __name__ == "__main__":
