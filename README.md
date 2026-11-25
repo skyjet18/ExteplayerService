@@ -48,6 +48,38 @@ ref = makeServiceReference(url, arguments, base_ref=original_ref)
 References created by this API are runtime-only and one-shot. Playback consumes
 the associated request, so they must not be saved in bouquets or reused.
 
+## Persistent Bouquet Requests
+
+`makeRequestUrl(url, argv=())` returns a reusable `http://exteplayerservice/XXX`
+string. `XXX` is unpadded URL-safe Base64 of UTF-8 JSON containing exactly
+`{"url": "media URL", "argv": ["argument", "argument"]}`. The media URL must be
+non-empty, and all strings must be free of NUL characters. Arguments are forwarded
+individually to exteplayer3 without shell parsing. No HTTP server is involved.
+
+```python
+from enigma import eServiceReference
+from Plugins.SystemPlugins.ExteplayerService import makeRequestUrl
+
+path = makeRequestUrl("https://example.invalid/live.m3u8", ["-u", "Example client"])
+ref = eServiceReference(5002, original_ref.flags, path)
+for index in range(8):
+	ref.setData(index, original_ref.getData(index))
+ref.setName(original_ref.getName())
+bouquet_entry = "#SERVICE " + ref.toString()
+```
+
+Here `original_ref` supplies the existing DVB identity and name. Use `toString()`
+for bouquet serialization; do not manually escape the helper's HTTP string.
+EPG still requires correct SID/TSID/ONID/namespace fields, matching cached EPG,
+and an EPG-enabled native build. Requests survive restarts and use the current
+debug setting at playback. Base64 is not encryption: credentials remain readable.
+Only use player arguments from trusted sources. Malformed payloads are rejected.
+
+Ordinary type-5002 file/URL paths are also reusable and are forwarded unchanged
+to exteplayer3 without extra arguments, for example
+`eServiceReference(5002, 0, "/media/hdd/movie.ts")`. Reserved request prefixes
+retain their semantics; invalid payloads or private tokens never fall back to media.
+
 ## Subtitles
 
 Only subtitle data produced by exteplayer3 is supported. The plugin requests the

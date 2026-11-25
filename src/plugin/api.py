@@ -1,3 +1,6 @@
+import base64
+import json
+import re
 from dataclasses import dataclass
 from threading import RLock
 from uuid import uuid4
@@ -7,6 +10,7 @@ from enigma import eServiceReference
 
 SERVICE_TYPE = 5002
 _REQUEST_SCHEME = "exteplayerservice://"
+_HTTP_REQUEST_SCHEME = "http://exteplayerservice/"
 _request_lock = RLock()
 _requests = {}
 _debug = False
@@ -57,9 +61,39 @@ def makeServiceReference(url, argv=(), base_ref=None, name=None):
 	return ref
 
 
+def makeRequestUrl(url, argv=()):
+	url = _validate_text(url, "url")
+	if not url:
+		raise ValueError("url must not be empty")
+	if isinstance(argv, str):
+		raise TypeError("argv must be an iterable of strings, not a string")
+	argv = [_validate_text(value, "argv item") for value in argv]
+	payload = json.dumps({"url": url, "argv": argv}, ensure_ascii=False, separators=(",", ":"))
+	encoded = base64.urlsafe_b64encode(payload.encode("utf-8")).decode("ascii").rstrip("=")
+	return _HTTP_REQUEST_SCHEME + encoded
+
+
 def consumeRequest(path):
-	if not isinstance(path, str) or not path.startswith(_REQUEST_SCHEME):
+	if not isinstance(path, str) or not path or "\0" in path:
 		return None
-	token = path[len(_REQUEST_SCHEME):]
-	with _request_lock:
-		return _requests.pop(token, None)
+	if path.startswith(_REQUEST_SCHEME):
+		token = path[len(_REQUEST_SCHEME):]
+		with _request_lock:
+			return _requests.pop(token, None)
+	if path.startswith(_HTTP_REQUEST_SCHEME):
+		encoded = path[len(_HTTP_REQUEST_SCHEME):]
+		if not re.fullmatch(r"[A-Za-z0-9_-]+", encoded):
+			return None
+		try:
+			payload = base64.b64decode(encoded + "=" * (-len(encoded) % 4), altchars=b"-_", validate=True)
+			data = json.loads(payload.decode("utf-8"))
+			if not isinstance(data, dict) or set(data) != {"url", "argv"}:
+				return None
+			url = _validate_text(data["url"], "url")
+			if not url or not isinstance(data["argv"], list):
+				return None
+			argv = tuple(_validate_text(value, "argv item") for value in data["argv"])
+		except (TypeError, ValueError):
+			return None
+		return PlaybackRequest(url, argv, _debug)
+	return PlaybackRequest(path, (), _debug)

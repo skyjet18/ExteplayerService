@@ -88,6 +88,19 @@ class EngineTest(unittest.TestCase):
 		self.assertEqual(engine.console.executed, (
 			"/usr/bin/exteplayer3", "https://example.test/live", "-u", "Agent; $(touch /tmp/no)"))
 
+	def test_http_request_forwards_decoded_argument_vector(self):
+		api = importlib.import_module("plugin.api")
+		url = "https://example.test/live?token=a%3Ab&name=some value"
+		argv = ("-u", "Agent; $(touch /tmp/no)", "")
+		path = api.makeRequestUrl(url, argv)
+		for unused in range(2):
+			request = api.consumeRequest(path)
+			engine = self.engine_module.PlayerEngine(
+				FakeBridge(), request, console_factory=FakeConsole, timer_factory=FakeTimer)
+			self.assertEqual(engine.start(), 0)
+			self.assertEqual(engine.console.executed, ("/usr/bin/exteplayer3", url, *argv))
+			engine.close()
+
 	def test_state_and_subtitle_messages_are_forwarded(self):
 		engine, bridge = self.makeEngine(())
 		engine.start()

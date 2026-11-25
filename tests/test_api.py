@@ -1,4 +1,6 @@
+import base64
 import importlib
+import json
 import os
 import sys
 import types
@@ -72,6 +74,90 @@ class RequestApiTest(unittest.TestCase):
 			self.api.makeServiceReference("url", [1])
 		with self.assertRaises(ValueError):
 			self.api.makeServiceReference("url", ["bad\0argument"])
+
+	def test_direct_paths_are_preserved(self):
+		paths = (
+			"https://example.test/live?token=a%3Ab&name=some value",
+			"http://example.test/live",
+			"/media/hdd/movie with spaces.ts",
+			"file:///media/hdd/movie.ts",
+			"relative/movie.ts",
+			"http://exteplayerservice.example/live",
+			"http://exteplayerservice:80/live",
+		)
+		for path in paths:
+			with self.subTest(path=path):
+				request = self.api.consumeRequest(path)
+				self.assertEqual(request.url, path)
+				self.assertEqual(request.argv, ())
+
+	def test_http_request_is_self_contained_and_reusable(self):
+		url = "https://example.test/video?token=a%3Ab&title=\u017elu\u0165ou\u010dk\u00fd movie"
+		argv = ["-u", "Agent; $(touch /tmp/no)", "", "\u010desky"]
+		path = self.api.makeRequestUrl(url, iter(argv))
+		self.assertTrue(path.startswith("http://exteplayerservice/"))
+		encoded = path.split("http://exteplayerservice/", 1)[1]
+		self.assertRegex(encoded, r"^[A-Za-z0-9_-]+$")
+		payload = base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4))
+		self.assertEqual(json.loads(payload), {"url": url, "argv": argv})
+		for unused in range(2):
+			request = self.api.consumeRequest(path)
+			self.assertEqual(request.url, url)
+			self.assertEqual(request.argv, tuple(argv))
+
+	def test_public_http_helper_defaults_to_no_arguments(self):
+		package = importlib.import_module("plugin")
+		self.assertIn("makeRequestUrl", package.__all__)
+		request = self.api.consumeRequest(package.makeRequestUrl("/media/movie.ts"))
+		self.assertEqual(request.url, "/media/movie.ts")
+		self.assertEqual(request.argv, ())
+
+	def test_stateless_requests_use_current_debug_setting(self):
+		encoded = self.api.makeRequestUrl("https://example.test/live")
+		try:
+			for enabled in (True, False):
+				self.api.setDebug(enabled)
+				for path in (encoded, "/media/movie.ts"):
+					self.assertEqual(self.api.consumeRequest(path).debug, enabled)
+		finally:
+			self.api.setDebug(False)
+
+	def test_http_helper_validates_inputs(self):
+		for url, argv, error in (
+			("", (), ValueError),
+			(None, (), TypeError),
+			("bad\0url", (), ValueError),
+			("url", "-x value", TypeError),
+			("url", [1], TypeError),
+			("url", ["bad\0argument"], ValueError),
+		):
+			with self.subTest(url=url, argv=argv):
+				with self.assertRaises(error):
+					self.api.makeRequestUrl(url, argv)
+
+	def test_malformed_http_payloads_are_rejected(self):
+		prefix = "http://exteplayerservice/"
+		for encoded in ("", "!", "A", "e30=", "e30?query", "e30/extra", "e30#fragment", "+/8"):
+			with self.subTest(encoded=encoded):
+				self.assertIsNone(self.api.consumeRequest(prefix + encoded))
+		payloads = [b"\xff", b"not json"]
+		for data in (
+			None, [], {}, {"url": "url"}, {"url": "url", "argv": [], "debug": True},
+			{"url": "", "argv": []}, {"url": 1, "argv": []},
+			{"url": "bad\0url", "argv": []}, {"url": "url", "argv": "-x value"},
+			{"url": "url", "argv": None}, {"url": "url", "argv": [1]},
+			{"url": "url", "argv": ["bad\0argument"]},
+		):
+			payloads.append(json.dumps(data).encode("utf-8"))
+		for payload in payloads:
+			with self.subTest(payload=payload):
+				encoded = base64.urlsafe_b64encode(payload).decode("ascii").rstrip("=")
+				self.assertIsNone(self.api.consumeRequest(prefix + encoded))
+
+	def test_invalid_paths_and_unknown_tokens_are_rejected(self):
+		for path in (None, 1, "", "bad\0path", "exteplayerservice://", "exteplayerservice://unknown"):
+			with self.subTest(path=path):
+				self.assertIsNone(self.api.consumeRequest(path))
 
 
 if __name__ == "__main__":
