@@ -7,4 +7,6 @@ EXTRA_DIST = \
 	README.md \
 	tests/test_api.py \
 	tests/test_engine.py \
+	tests/test_playerconfig.py \
+	tests/test_settings.py \
 	tests/test_protocol.py

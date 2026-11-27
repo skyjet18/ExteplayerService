@@ -1,18 +1,21 @@
 import json
+import traceback
 from os.path import isfile
 
 from Components.ActionMap import ActionMap
 from Components.ConfigList import ConfigListScreen
 from Components.Console import Console
 from Components.Label import Label
-from Components.config import ConfigSubsection, ConfigYesNo, config, getConfigListEntry
+from Components.config import ConfigInteger, ConfigSelection, ConfigSubsection, ConfigText, ConfigYesNo, config, getConfigListEntry
 from Plugins.Plugin import PluginDescriptor
 from Screens.InfoBar import InfoBar, MoviePlayer
+from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
 from enigma import eEnv
 
 from . import _native  # noqa: F401 - loading the module registers the service
 from .api import makeServiceReference, setDebug
+from .playerconfig import CONFIG_PATH, OPTIONS, InvalidValue, PlayerConfig, saveConfig
 
 
 if not hasattr(config.plugins, "exteplayerservice"):
@@ -23,17 +26,56 @@ setDebug(config.plugins.exteplayerservice.debug.value)
 
 class ExteplayerServiceSettings(Screen, ConfigListScreen):
 	skin = """
-		<screen name="ExteplayerServiceSettings" position="center,center" size="760,300" title="ExteplayerService">
-			<widget name="status" position="20,20" size="720,80" font="Regular;24" valign="center" />
-			<widget name="config" position="20,115" size="720,100" scrollbarMode="showOnDemand" />
-			<widget name="help" position="20,235" size="720,45" font="Regular;20" />
+		<screen name="ExteplayerServiceSettings" position="center,center" size="900,620" title="ExteplayerService">
+			<widget name="status" position="20,15" size="860,55" font="Regular;24" valign="center" />
+			<widget name="config" position="20,85" size="860,360" scrollbarMode="showOnDemand" />
+			<widget name="description" position="20,460" size="860,95" font="Regular;20" />
+			<widget name="help" position="20,570" size="860,35" font="Regular;20" />
 		</screen>
 	"""
 
 	def __init__(self, session):
 		Screen.__init__(self, session)
-		ConfigListScreen.__init__(self, [getConfigListEntry("Debug logging", config.plugins.exteplayerservice.debug)])
+		self.read_error = None
+		try:
+			values = PlayerConfig.load().values()
+		except (OSError, UnicodeError) as error:
+			traceback.print_exc()
+			self.read_error = "Cannot read %s: %s" % (CONFIG_PATH, error)
+			values = PlayerConfig().values()
+		self.options = {}
+		self.invalid_options = {}
+		entries = [getConfigListEntry("Debug logging", config.plugins.exteplayerservice.debug,
+			"Enable debug logging for subsequent playback requests.")]
+		for option in OPTIONS:
+			value = values[option.name]
+			description = option.description
+			if isinstance(value, InvalidValue):
+				description += " Existing invalid/unsupported value: %r. Leave unchanged to preserve it." % value.text
+				if option.kind == "integer":
+					element = ConfigText(default=value.text, fixed_size=False)
+				else:
+					element = ConfigSelection(default="__keep__", choices=[
+						("__keep__", "Keep existing invalid value")] + list(option.choices))
+				self.invalid_options[option.name] = element.value
+			elif option.kind == "integer":
+				element = ConfigInteger(default=int(option.default),
+					limits=(0, max(9999999999, int(value))))
+				element.value = int(value)
+			elif option.kind == "flag":
+				element = ConfigYesNo(default=False)
+				element.value = value == "1"
+			else:
+				element = ConfigSelection(default=option.default, choices=list(option.choices))
+				element.value = value
+			self.options[option.name] = element
+			label = option.label + " (" + option.name + ")"
+			if isinstance(value, InvalidValue):
+				label += " [invalid]"
+			entries.append(getConfigListEntry(label, element, description))
+		ConfigListScreen.__init__(self, entries, session=session)
 		self["status"] = Label("Checking exteplayer3...")
+		self["description"] = Label("")
 		self["help"] = Label("Green: save    Red: cancel")
 		self["actions"] = ActionMap(["SetupActions", "ColorActions"], {
 			"green": self.save,
@@ -42,7 +84,18 @@ class ExteplayerServiceSettings(Screen, ConfigListScreen):
 			"cancel": self.cancel,
 		}, -2)
 		self.console = None
+		self["config"].onSelectionChanged.append(self.selectionChanged)
+		self.selectionChanged()
 		self.onLayoutFinish.append(self.detectPlayer)
+		if self.read_error is not None:
+			self.onLayoutFinish.append(self.showReadError)
+
+	def selectionChanged(self):
+		entry = self["config"].getCurrent()
+		self["description"].setText(entry[2] if entry and len(entry) > 2 else "")
+
+	def showReadError(self):
+		self.session.open(MessageBox, self.read_error, type=MessageBox.TYPE_ERROR)
 
 	def detectPlayer(self):
 		executable = eEnv.resolve("$bindir/exteplayer3")
@@ -71,6 +124,24 @@ class ExteplayerServiceSettings(Screen, ConfigListScreen):
 		self["status"].setText(text)
 
 	def save(self):
+		if self.read_error is not None:
+			self.showReadError()
+			return
+		try:
+			values = {}
+			for option in OPTIONS:
+				element = self.options[option.name]
+				if option.name in self.invalid_options and element.value == self.invalid_options[option.name]:
+					continue
+				value = ("1" if element.value else "0") if option.kind == "flag" and isinstance(
+					element, ConfigYesNo) else str(element.value)
+				values[option.name] = option.normalize(value)
+			saveConfig(values)
+		except (OSError, ValueError) as error:
+			traceback.print_exc()
+			self.session.open(MessageBox, "Cannot save %s: %s" % (CONFIG_PATH, error),
+				type=MessageBox.TYPE_ERROR)
+			return
 		config.plugins.exteplayerservice.debug.save()
 		setDebug(config.plugins.exteplayerservice.debug.value)
 		self.close()

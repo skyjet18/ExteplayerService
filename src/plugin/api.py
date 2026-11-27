@@ -11,6 +11,7 @@ from uuid import uuid4
 from enigma import eServiceReference
 
 from . import SERVICE_TYPE
+from .playerconfig import CONFIG_PATH, parseConfigLine
 
 _REQUEST_SCHEME = "exteplayerservice://"
 _HTTP_REQUEST_SCHEME = "http://exteplayerservice/"
@@ -242,16 +243,10 @@ def _withGlobalConfig(request):
 		return None
 	argv = []
 	try:
-		with open("/etc/exteplayer3.conf", encoding="utf-8") as config:
+		with open(CONFIG_PATH, encoding="utf-8") as config:
 			for line_number, line in enumerate(config, 1):
-				line = line.strip()
-				if not line or line.startswith("#"):
-					continue
-				parts = _validate_text(line, "config line %s" % line_number).split(None, 1)
-				name = parts[0]
-				if not name.startswith("-") or name in ("-", "--"):
-					raise ValueError("invalid option name on config line %s" % line_number)
-				if name not in request.argv:
+				parts = parseConfigLine(line, line_number)
+				if parts and parts[0] not in request.argv:
 					argv.extend(parts)
 	except FileNotFoundError:
 		return request

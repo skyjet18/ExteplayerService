@@ -77,7 +77,56 @@ A missing file is normal. Other read/decoding errors, NUL characters, or invalid
 option names are reported through the plugin's traceback logging, and the entire
 config is ignored for that request. Names must start with a dash and cannot be
 just `-` or `--`; supported options and their value requirements remain the
-responsibility of exteplayer3. The plugin does not create this file.
+responsibility of exteplayer3. The settings screen can create this file when
+saving non-default options.
+
+### Settings Screen
+
+Open **ExteplayerService** from the plugin menu to edit common global player
+options. The screen reads the config when opened, displays a description for
+the selected option, and keeps player detection and debug logging available.
+Green saves; Red cancels without changing the player config.
+
+| Option | Setting | Default |
+| --- | --- | --- |
+| `-b` | Linux DVB output buffer size in MB | `0` |
+| `-a` | AAC software decoding: None, AAC, AAC LATM, Both | None (`0`) |
+| `-j` | AAC/DTS PTS dejitter threshold in ms; `0` disables | `200` |
+| `-Q` | HLS/DASH quality: Auto, Lowest, Highest | Auto (`0`) |
+| `-D` | Keep only default HLS audio renditions | Disabled (`0`) |
+| `-M` | H.264 resolution limit: Disabled, 720p, 1080p, 1440p | Disabled (`0x0`) |
+| `-e`, `-3`, `-d`, `-m` | EAC3, AC3, DTS, MP3 software decoding | Disabled (absent) |
+| `-A`, `-V`, `-U` | AMR, VORBIS, OPUS software decoding | Disabled (`0`) |
+| `-w` | WMA2 and WMA/PRO software decoding | Disabled (absent) |
+| `-l` | LPCM injection instead of WAV PCM | Disabled (absent) |
+| `-s` | Stereo downmix for software-decoded audio | Disabled (absent) |
+| `-r` | Direct PCM injection without software decoding/resampling | Disabled (absent) |
+| `--dts-ac3`, `--truehd-ac3` | DTS or TrueHD/MLP transcoding to AC3 5.1 | Disabled (absent) |
+| `--dts-eac3`, `--truehd-eac3` | DTS or TrueHD/MLP transcoding to E-AC-3 5.1 | Disabled (absent) |
+| `--heaac-aaclc` | HE-AAC transcoding to AAC-LC (not software-decoded AAC) | Disabled (absent) |
+| `-4` | FLV-to-MPEG4 converter | Disabled (`0`) |
+| `-T` | HTTP timeout in ms | `10000` |
+| `-n` | RTMP implementation: Auto, Native/FFmpeg, librtmp | Auto (`0`) |
+
+Buffer size, dejitter threshold, and timeout accept non-negative integers.
+Resolution presets use `1280x720`, `1920x1080`, and `2560x1440`. Transcoding
+toggles are independent; enabling one does not automatically change any other
+option, including DTS software decoding.
+
+Save removes default-valued known options and collapses repeated known options
+to one selected non-default value. The last occurrence determines the displayed
+value when opening the screen. Invalid or unsupported known values are visibly
+marked and preserved unless explicitly replaced; this includes custom resolution
+limits outside the presets. Invalid numeric fields can be edited directly.
+
+Unknown options, comments, blank lines, and unedited invalid entries are preserved
+verbatim. Save re-reads the file to retain external changes to unknown content;
+screen selections take precedence for known options. Writes use atomic
+replacement and preserve existing file permissions. Read/write errors are shown
+without closing the screen or saving debug changes. A failed initial read blocks
+saving; fix the file and reopen the screen. Saving defaults to a missing file
+does not create an empty file. Successful changes apply to subsequent playback
+requests; running players are unaffected.
 
 ## Player Control and Feedback
 

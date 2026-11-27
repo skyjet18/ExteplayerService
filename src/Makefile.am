@@ -9,6 +9,7 @@ _native_la_LDFLAGS = $(PYTHON_LIBS) $(ENIGMA2_LIBS) -avoid-version -module -shar
 plugin_PYTHON = \
 	plugin/__init__.py \
 	plugin/api.py \
+	plugin/playerconfig.py \
 	plugin/engine.py \
 	plugin/protocol.py \
 	plugin/plugin.py
