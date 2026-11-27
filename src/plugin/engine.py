@@ -3,6 +3,7 @@ import traceback
 from enigma import eConsoleAppContainer, eEnv, eTimer
 
 from . import protocol
+from .api import _registerSpaceEngine, _unregisterSpaceEngine
 
 
 class PlayerEngine:
@@ -37,7 +38,10 @@ class PlayerEngine:
 		self.visible_subtitle = None
 		self._closed = False
 		self.controller = getattr(request, "controller", None)
-		if self.controller is not None:
+		self.space = getattr(request, "space", None)
+		if self.space is not None:
+			_registerSpaceEngine(self.space, self)
+		elif self.controller is not None:
 			self.controller._attach(self)
 
 	def start(self):
@@ -238,8 +242,12 @@ class PlayerEngine:
 			self.bridge.emit("stop" if self.stopping or retval == 0 else "error")
 
 	def _detachController(self):
+		if self._closed:
+			return
 		self._closed = True
-		if self.controller is not None:
+		if self.space is not None:
+			_unregisterSpaceEngine(self.space, self)
+		elif self.controller is not None:
 			self.controller._detach()
 
 	def _detachConsole(self):

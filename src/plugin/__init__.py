@@ -16,4 +16,15 @@ def getController(*args, **kwargs):
 	return get_controller(*args, **kwargs)
 
 
-__all__ = ("SERVICE_TYPE", "makeServiceReference", "makeRequestUrl", "getController")
+def getControllerBySpace(*args, **kwargs):
+	from .api import getControllerBySpace as get_controller
+	return get_controller(*args, **kwargs)
+
+
+def releaseControllerBySpace(*args, **kwargs):
+	from .api import releaseControllerBySpace as release_controller
+	return release_controller(*args, **kwargs)
+
+
+__all__ = ("SERVICE_TYPE", "makeServiceReference", "makeRequestUrl", "getController",
+	"getControllerBySpace", "releaseControllerBySpace")

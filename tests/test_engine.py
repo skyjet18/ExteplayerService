@@ -98,6 +98,127 @@ class EngineTest(unittest.TestCase):
 		self.assertIs(api.getController(ref), controller)
 		return engine, controller
 
+	def makeSpaceEngine(self, space="test-space"):
+		api = importlib.import_module("plugin.api")
+		self.addCleanup(api.releaseControllerBySpace, space)
+		path = api.makeRequestUrl("https://example.test/live", ["-u", "Agent"], space=space)
+		request = api.consumeRequest(path)
+		engine = self.engine_module.PlayerEngine(
+			FakeBridge(), request, console_factory=FakeConsole, timer_factory=FakeTimer)
+		self.addCleanup(engine.close)
+		return engine
+
+	def test_space_broadcast_and_sequential_feedback(self):
+		api = importlib.import_module("plugin.api")
+		controller = api.getControllerBySpace("test-space")
+		feedback = []
+		controller.subscribe("CUSTOM", lambda key, value: feedback.append(value))
+		first = self.makeSpaceEngine()
+		second = self.makeSpaceEngine()
+		other = self.makeSpaceEngine("other-space")
+		self.assertEqual(controller.sendCommand("j"), -1)
+		first.start()
+		second.start()
+		other.start()
+		self.assertEqual(controller.sendCommand("custom"), 0)
+		self.assertEqual(first.console.writes, ["custom\n"])
+		self.assertEqual(second.console.writes, ["custom\n"])
+		self.assertEqual(other.console.writes, [])
+		first._stderrAvail(b'{"CUSTOM":1}\n')
+		second._stderrAvail(b'{"CUSTOM":2}\n')
+		other._stderrAvail(b'{"CUSTOM":3}\n')
+		self.assertEqual(feedback, [1, 2])
+		first.stop()
+		self.assertEqual(controller.sendCommand("next\n"), 0)
+		self.assertNotIn("next\n", first.console.writes)
+		self.assertIn("next\n", second.console.writes)
+		first._stderrAvail(b'{"CUSTOM":4}\n')
+		first._appClosed(0)
+		second._appClosed(0)
+		self.assertEqual(controller.sendCommand("j"), -1)
+		third = self.makeSpaceEngine()
+		third.start()
+		third._stderrAvail(b'{"CUSTOM":5}\n')
+		self.assertEqual(feedback, [1, 2, 4, 5])
+		self.assertEqual(controller.sendCommand("j"), 0)
+		self.assertEqual(third.console.writes, ["j\n"])
+
+	def test_space_release_reconnects_running_players(self):
+		api = importlib.import_module("plugin.api")
+		first = self.makeSpaceEngine()
+		second = self.makeSpaceEngine()
+		first.start()
+		second.start()
+		old = api.getControllerBySpace("test-space")
+		old_feedback = []
+		old.subscribe("CUSTOM", lambda key, value: old_feedback.append(value))
+		self.assertTrue(api.releaseControllerBySpace("test-space"))
+		self.assertEqual(old.sendCommand("j"), -1)
+		with self.assertRaises(RuntimeError):
+			old.subscribe("CUSTOM", lambda key, value: None)
+		first._stderrAvail(b'{"CUSTOM":1}\n')
+		self.assertEqual(old_feedback, [])
+		self.assertTrue(first.console.running())
+		self.assertTrue(second.console.running())
+		new = api.getControllerBySpace("test-space")
+		self.assertIsNot(old, new)
+		new_feedback = []
+		new.subscribe("CUSTOM", lambda key, value: new_feedback.append(value))
+		self.assertEqual(new.sendCommand("reconnected"), 0)
+		self.assertIn("reconnected\n", first.console.writes)
+		self.assertIn("reconnected\n", second.console.writes)
+		first.close()
+		first.close()
+		second._stderrAvail(b'{"CUSTOM":2}\n')
+		self.assertEqual(new_feedback, [2])
+		self.assertEqual(new.sendCommand("j"), 0)
+
+	def test_space_release_inside_callback_rebinds_future_messages(self):
+		api = importlib.import_module("plugin.api")
+		engine = self.makeSpaceEngine()
+		old = api.getControllerBySpace("test-space")
+		feedback = []
+		def replace(key, value):
+			feedback.append(("old", value))
+			api.releaseControllerBySpace("test-space")
+			new = api.getControllerBySpace("test-space")
+			new.subscribe("CUSTOM", lambda key, value: feedback.append(("new", value)))
+		old.subscribe("CUSTOM", replace)
+		old.subscribe("CUSTOM", lambda key, value: feedback.append(("stale", value)))
+		engine.start()
+		engine._stderrAvail(b'{"CUSTOM":1}\n{"CUSTOM":2}\n')
+		self.assertEqual(feedback, [("old", 1), ("new", 2)])
+		self.assertEqual(old.sendCommand("j"), -1)
+		self.assertEqual(api.getControllerBySpace("test-space").sendCommand("j"), 0)
+
+	def test_space_release_between_request_and_engine_creation(self):
+		api = importlib.import_module("plugin.api")
+		self.addCleanup(api.releaseControllerBySpace, "pending")
+		request = api.consumeRequest(api.makeRequestUrl("url", space="pending"))
+		old = request.controller
+		self.assertTrue(api.releaseControllerBySpace("pending"))
+		new = api.getControllerBySpace("pending")
+		engine = self.engine_module.PlayerEngine(
+			FakeBridge(), request, console_factory=FakeConsole, timer_factory=FakeTimer)
+		self.addCleanup(engine.close)
+		self.assertIs(engine.controller, new)
+		engine.start()
+		self.assertEqual(old.sendCommand("j"), -1)
+		self.assertEqual(new.sendCommand("j"), 0)
+
+	def test_space_launch_failure_does_not_detach_other_players(self):
+		api = importlib.import_module("plugin.api")
+		active = self.makeSpaceEngine()
+		active.start()
+		failed = self.makeSpaceEngine()
+		controller = api.getControllerBySpace("test-space")
+		with mock.patch.object(FakeConsole, "execute", return_value=1):
+			self.assertEqual(failed.start(), -1)
+		self.assertEqual(controller.sendCommand("j"), 0)
+		self.assertEqual(active.console.writes, ["j\n"])
+		failed.close()
+		self.assertEqual(controller.sendCommand("j"), 0)
+
 	def test_custom_commands_follow_player_lifecycle(self):
 		feedback = []
 		engine, controller = self.makeControlledEngine((("FINAL", lambda key, value: feedback.append(value)),))

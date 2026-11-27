@@ -114,6 +114,51 @@ class RequestApiTest(unittest.TestCase):
 		self.assertEqual(request.url, "/media/movie.ts")
 		self.assertEqual(request.argv, ())
 
+	def test_http_request_with_space_round_trips(self):
+		self.addCleanup(self.api.releaseControllerBySpace, "Living_room-2")
+		path = self.api.makeRequestUrl("https://example.test/a%3Ab", ["-u", "Agent"], space="Living_room-2")
+		self.assertTrue(path.startswith("http://exteplayerservice/Living_room-2/"))
+		request = self.api.consumeRequest(path)
+		self.assertEqual((request.url, request.argv, request.space),
+			("https://example.test/a%3Ab", ("-u", "Agent"), "Living_room-2"))
+		self.assertIs(request.controller, self.api.getControllerBySpace("Living_room-2"))
+		self.assertEqual(self.api.makeRequestUrl("url", space=""), self.api.makeRequestUrl("url"))
+		for space in ("invalid space", "path/part", "a%2fb", "\u010d"):
+			with self.subTest(space=space), self.assertRaises(ValueError):
+				self.api.makeRequestUrl("url", space=space)
+		for path in ("http://exteplayerservice//abc", "http://exteplayerservice/a/b/c",
+				"http://exteplayerservice/a/", "http://exteplayerservice/a%2fb/abc"):
+			with self.subTest(path=path):
+				self.assertIsNone(self.api.consumeRequest(path))
+
+	def test_named_controller_public_api_and_retention(self):
+		package = importlib.import_module("plugin")
+		self.assertIn("getControllerBySpace", package.__all__)
+		self.assertIn("releaseControllerBySpace", package.__all__)
+		controller = package.getControllerBySpace("Living")
+		self.addCleanup(package.releaseControllerBySpace, "Living")
+		self.addCleanup(package.releaseControllerBySpace, "living")
+		self.assertIs(package.getControllerBySpace("Living"), controller)
+		self.assertIsNot(package.getControllerBySpace("living"), controller)
+		self.assertEqual(controller.sendCommand("j"), -1)
+		weak_controller = weakref.ref(controller)
+		del controller
+		gc.collect()
+		self.assertIsNotNone(weak_controller())
+		self.assertTrue(package.releaseControllerBySpace("Living"))
+		self.assertFalse(package.releaseControllerBySpace("Living"))
+		gc.collect()
+		self.assertIsNone(weak_controller())
+
+	def test_invalid_spaces_do_not_create_controllers(self):
+		for space, error in ((None, TypeError), (1, TypeError), ("", ValueError),
+				("bad/name", ValueError), ("bad space", ValueError), ("bad\0name", ValueError)):
+			for function in (self.api.getControllerBySpace, self.api.releaseControllerBySpace):
+				with self.subTest(space=space, function=function.__name__), self.assertRaises(error):
+					function(space)
+		self.assertIsNone(self.api.consumeRequest("http://exteplayerservice/Malformed/e30"))
+		self.assertNotIn("Malformed", self.api._space_controllers)
+
 	def test_stateless_requests_use_current_debug_setting(self):
 		encoded = self.api.makeRequestUrl("https://example.test/live")
 		try:

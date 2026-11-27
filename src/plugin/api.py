@@ -17,6 +17,8 @@ _HTTP_REQUEST_SCHEME = "http://exteplayerservice/"
 _request_lock = RLock()
 _requests = {}
 _controllers = weakref.WeakValueDictionary()
+_space_controllers = {}
+_space_engines = {}
 _debug = False
 
 
@@ -77,12 +79,45 @@ class PlayerController:
 				traceback.print_exc()
 
 
+class _SpaceController(PlayerController):
+	def __init__(self):
+		super().__init__()
+		self._engines = weakref.WeakSet()
+
+	def sendCommand(self, command):
+		command = _validate_text(command, "command")
+		if not command:
+			raise ValueError("command must not be empty")
+		if not command.endswith("\n"):
+			command += "\n"
+		result = -1
+		for engine in tuple(self._engines):
+			if self._closed:
+				break
+			if engine in self._engines and not engine.stopping and engine._write(command) == 0:
+				result = 0
+		return result
+
+	def _attach(self, engine):
+		if self._closed:
+			raise RuntimeError("player controller is closed")
+		self._engines.add(engine)
+
+	def _detach(self, engine):
+		self._engines.discard(engine)
+
+	def _release(self):
+		self._engines.clear()
+		super()._detach()
+
+
 @dataclass(frozen=True)
 class PlaybackRequest:
 	url: str
 	argv: tuple
 	debug: bool
 	controller: Optional[PlayerController] = None
+	space: Optional[str] = None
 
 
 def setDebug(enabled):
@@ -96,6 +131,13 @@ def _validate_text(value, name):
 	if "\0" in value:
 		raise ValueError("%s must not contain NUL" % name)
 	return value
+
+
+def _validate_space(space):
+	space = _validate_text(space, "space")
+	if not re.fullmatch(r"[A-Za-z0-9_-]+", space):
+		raise ValueError("space must contain only letters, digits, underscore or hyphen")
+	return space
 
 
 def makeServiceReference(url, argv=(), base_ref=None, name=None):
@@ -133,7 +175,57 @@ def getController(ref):
 		return _controllers.get(path[len(_REQUEST_SCHEME):])
 
 
-def makeRequestUrl(url, argv=()):
+def getControllerBySpace(space):
+	space = _validate_space(space)
+	with _request_lock:
+		controller = _space_controllers.get(space)
+		if controller is None:
+			controller = _SpaceController()
+			_space_controllers[space] = controller
+			for engine in tuple(_space_engines.get(space, ())):
+				controller._attach(engine)
+				engine.controller = controller
+		return controller
+
+
+def releaseControllerBySpace(space):
+	space = _validate_space(space)
+	with _request_lock:
+		controller = _space_controllers.pop(space, None)
+		if controller is None:
+			return False
+		for engine in tuple(_space_engines.get(space, ())):
+			if engine.controller is controller:
+				engine.controller = None
+		controller._release()
+		return True
+
+
+def _registerSpaceEngine(space, engine):
+	with _request_lock:
+		engines = _space_engines.setdefault(space, weakref.WeakSet())
+		engines.add(engine)
+		controller = getControllerBySpace(space)
+		controller._attach(engine)
+		engine.controller = controller
+
+
+def _unregisterSpaceEngine(space, engine):
+	with _request_lock:
+		engines = _space_engines.get(space)
+		if engines is not None:
+			engines.discard(engine)
+			if not engines:
+				_space_engines.pop(space, None)
+		if engine.controller is not None:
+			engine.controller._detach(engine)
+			engine.controller = None
+
+
+def makeRequestUrl(url, argv=(), space=None):
+	space = _validate_text(space, "space") if space is not None else None
+	if space:
+		_validate_space(space)
 	url = _validate_text(url, "url")
 	if not url:
 		raise ValueError("url must not be empty")
@@ -142,7 +234,7 @@ def makeRequestUrl(url, argv=()):
 	argv = [_validate_text(value, "argv item") for value in argv]
 	payload = json.dumps({"url": url, "argv": argv}, ensure_ascii=False, separators=(",", ":"))
 	encoded = base64.urlsafe_b64encode(payload.encode("utf-8")).decode("ascii").rstrip("=")
-	return _HTTP_REQUEST_SCHEME + encoded
+	return _HTTP_REQUEST_SCHEME + (space + "/" if space else "") + encoded
 
 
 def consumeRequest(path):
@@ -154,6 +246,13 @@ def consumeRequest(path):
 			return _requests.pop(token, None)
 	if path.startswith(_HTTP_REQUEST_SCHEME):
 		encoded = path[len(_HTTP_REQUEST_SCHEME):]
+		space = None
+		if "/" in encoded:
+			space, encoded = encoded.split("/", 1)
+			try:
+				_validate_space(space)
+			except (TypeError, ValueError):
+				return None
 		if not re.fullmatch(r"[A-Za-z0-9_-]+", encoded):
 			return None
 		try:
@@ -167,5 +266,6 @@ def consumeRequest(path):
 			argv = tuple(_validate_text(value, "argv item") for value in data["argv"])
 		except (TypeError, ValueError):
 			return None
-		return PlaybackRequest(url, argv, _debug)
+		controller = getControllerBySpace(space) if space is not None else None
+		return PlaybackRequest(url, argv, _debug, controller, space)
 	return PlaybackRequest(path, (), _debug)

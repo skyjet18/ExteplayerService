@@ -98,12 +98,51 @@ controller. Launch failure, process exit, or service closure clears subscription
 and permanently closes the controller. Graceful stop rejects new commands but
 still delivers final responses until process exit. Subscribing after closure
 raises `RuntimeError`. `getController()` returns `None` for direct media references,
-persistent HTTP requests, and unknown tokens; controllers are not serialized.
+HTTP requests, and unknown tokens; controllers are not serialized.
+
+## Space Controllers
+
+Named spaces let a controller be created and subscribed before a persistent HTTP
+reference is played, including a reference loaded from a bouquet:
+
+```python
+from enigma import eServiceReference
+from Plugins.SystemPlugins.ExteplayerService import (
+	getControllerBySpace, makeRequestUrl, releaseControllerBySpace,
+)
+
+controller = getControllerBySpace("living-room")
+controller.subscribe("J", on_response)
+path = makeRequestUrl("https://example.invalid/live.m3u8", space="living-room")
+ref = eServiceReference(5002, 0, path)
+session.nav.playService(ref)
+
+# Once playback has started, controller.sendCommand("j") requests position.
+# When the controller is no longer needed, releaseControllerBySpace("living-room").
+```
+
+Space names are case-sensitive and may contain only ASCII letters, digits,
+underscores, and hyphens. `None` or an empty space in `makeRequestUrl()` creates
+the original URL without a space. Named URLs have the form
+`http://exteplayerservice/<space>/<payload>`; the payload remains unchanged.
+
+A space controller and its subscriptions survive players stopping and starting.
+Commands go to all running, non-stopping players in that space and return `0`
+when at least one accepts the command, or `-1` when none do. Feedback from those
+players is combined, without identifying which player produced a response.
+
+The named controller is retained until `releaseControllerBySpace(space)` is
+called. Release returns `True` if a controller existed, closes it, clears its
+subscriptions, and disconnects it without stopping playback; otherwise it returns
+`False`. A later `getControllerBySpace(space)` creates a new controller and
+reconnects any players still running. Controllers and subscriptions are runtime
+objects and must be created again after Enigma restarts.
 
 ## Persistent Bouquet Requests
 
-`makeRequestUrl(url, argv=())` returns a reusable `http://exteplayerservice/XXX`
-string. `XXX` is unpadded URL-safe Base64 of UTF-8 JSON containing exactly
+`makeRequestUrl(url, argv=(), space=None)` returns a reusable
+`http://exteplayerservice/XXX` string when no space is supplied. `XXX` is
+unpadded URL-safe Base64 of UTF-8 JSON containing exactly
 `{"url": "media URL", "argv": ["argument", "argument"]}`. The media URL must be
 non-empty, and all strings must be free of NUL characters. Arguments are forwarded
 individually to exteplayer3 without shell parsing. No HTTP server is involved.
