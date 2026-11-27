@@ -3,15 +3,14 @@ import os
 import re
 import stat
 import tempfile
-from dataclasses import dataclass
+from typing import NamedTuple
 
 
 CONFIG_PATH = "/etc/exteplayer3.conf"
 _ON_OFF = (("0", "Disabled"), ("1", "Enabled"))
 
 
-@dataclass(frozen=True)
-class PlayerOption:
+class PlayerOption(NamedTuple):
 	name: str
 	label: str
 	description: str
@@ -93,8 +92,7 @@ def parseConfigLine(line, line_number):
 	return parts
 
 
-@dataclass(frozen=True)
-class InvalidValue:
+class InvalidValue(NamedTuple):
 	text: str
 
 

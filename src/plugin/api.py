@@ -3,9 +3,8 @@ import json
 import re
 import traceback
 import weakref
-from dataclasses import dataclass, replace
 from threading import RLock
-from typing import Optional
+from typing import NamedTuple, Optional
 from uuid import uuid4
 
 from enigma import eServiceReference
@@ -112,8 +111,7 @@ class _SpaceController(PlayerController):
 		super()._detach()
 
 
-@dataclass(frozen=True)
-class PlaybackRequest:
+class PlaybackRequest(NamedTuple):
 	url: str
 	argv: tuple
 	debug: bool
@@ -253,7 +251,7 @@ def _withGlobalConfig(request):
 	except (OSError, ValueError):
 		traceback.print_exc()
 		return request
-	return replace(request, argv=tuple(argv) + request.argv)
+	return request._replace(argv=tuple(argv) + request.argv)
 
 
 def consumeRequest(path):

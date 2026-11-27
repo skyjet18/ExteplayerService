@@ -280,6 +280,8 @@ the target SDK tools.
 
 ## Compatibility
 
+The Python plugin does not require the `dataclasses` module.
+
 The plugin uses service type `5003`, distinct from ServiceApp's ServiceExtEplayer3
 type `5002`. To change it, edit `kServiceType` in `src/native/service.cpp` and
 rebuild the native extension. Python's `SERVICE_TYPE` uses the same value.
