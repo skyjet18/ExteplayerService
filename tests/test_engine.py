@@ -77,6 +77,7 @@ class EngineTest(unittest.TestCase):
 			eServiceReference=FakeServiceReference,
 		)
 		sys.modules["enigma"] = fake_enigma
+		sys.modules["plugin._native"] = types.SimpleNamespace(SERVICE_TYPE=7239)
 		cls.engine_module = importlib.import_module("plugin.engine")
 
 	def makeEngine(self, argv=("-u", "Agent; $(touch /tmp/no)")):

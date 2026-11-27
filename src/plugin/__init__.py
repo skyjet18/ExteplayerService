@@ -1,4 +1,10 @@
-SERVICE_TYPE = 5002
+VERSION = "1.0"
+
+def __getattr__(name):
+	if name == "SERVICE_TYPE":
+		from ._native import SERVICE_TYPE
+		return SERVICE_TYPE
+	raise AttributeError("module %r has no attribute %r" % (__name__, name))
 
 
 def makeServiceReference(*args, **kwargs):

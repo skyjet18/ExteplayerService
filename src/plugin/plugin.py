@@ -11,7 +11,7 @@ from Screens.InfoBar import InfoBar, MoviePlayer
 from Screens.Screen import Screen
 from enigma import eEnv
 
-from . import _native  # noqa: F401 - loading the module registers service type 5002
+from . import _native  # noqa: F401 - loading the module registers the service
 from .api import makeServiceReference, setDebug
 
 

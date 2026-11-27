@@ -38,7 +38,7 @@ struct ePangoSubtitlePage {
 
 namespace {
 
-constexpr int kServiceType = 5002;
+constexpr int kServiceType = 5003;
 
 class eServiceExteplayer;
 
@@ -682,5 +682,12 @@ PyMODINIT_FUNC PyInit__native() {
 	BridgeType.tp_dealloc = reinterpret_cast<destructor>(bridgeDealloc);
 	if (PyType_Ready(&BridgeType) < 0)
 		return nullptr;
-	return PyModule_Create(&moduleDefinition);
+	PyObject *module = PyModule_Create(&moduleDefinition);
+	if (!module)
+		return nullptr;
+	if (PyModule_AddIntConstant(module, "SERVICE_TYPE", kServiceType) < 0) {
+		Py_DECREF(module);
+		return nullptr;
+	}
+	return module;
 }

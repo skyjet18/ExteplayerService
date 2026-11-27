@@ -10,8 +10,8 @@ from uuid import uuid4
 
 from enigma import eServiceReference
 
+from . import SERVICE_TYPE
 
-SERVICE_TYPE = 5002
 _REQUEST_SCHEME = "exteplayerservice://"
 _HTTP_REQUEST_SCHEME = "http://exteplayerservice/"
 _request_lock = RLock()

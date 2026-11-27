@@ -1,7 +1,7 @@
 # ExteplayerService
 
 ExteplayerService is a small Enigma2 SystemPlugin that registers service type
-`5002` and delegates playback to `exteplayer3`.
+`5003` and delegates playback to `exteplayer3`.
 
 Most behavior is implemented in Python. The native extension only adapts the
 Enigma2 service interfaces, EPG objects, events, and Pango subtitle output.
@@ -108,13 +108,13 @@ reference is played, including a reference loaded from a bouquet:
 ```python
 from enigma import eServiceReference
 from Plugins.SystemPlugins.ExteplayerService import (
-	getControllerBySpace, makeRequestUrl, releaseControllerBySpace,
+	SERVICE_TYPE, getControllerBySpace, makeRequestUrl, releaseControllerBySpace,
 )
 
 controller = getControllerBySpace("living-room")
 controller.subscribe("J", on_response)
 path = makeRequestUrl("https://example.invalid/live.m3u8", space="living-room")
-ref = eServiceReference(5002, 0, path)
+ref = eServiceReference(SERVICE_TYPE, 0, path)
 session.nav.playService(ref)
 
 # Once playback has started, controller.sendCommand("j") requests position.
@@ -149,10 +149,10 @@ individually to exteplayer3 without shell parsing. No HTTP server is involved.
 
 ```python
 from enigma import eServiceReference
-from Plugins.SystemPlugins.ExteplayerService import makeRequestUrl
+from Plugins.SystemPlugins.ExteplayerService import SERVICE_TYPE, makeRequestUrl
 
 path = makeRequestUrl("https://example.invalid/live.m3u8", ["-u", "Example client"])
-ref = eServiceReference(5002, original_ref.flags, path)
+ref = eServiceReference(SERVICE_TYPE, original_ref.flags, path)
 for index in range(8):
 	ref.setData(index, original_ref.getData(index))
 ref.setName(original_ref.getName())
@@ -166,9 +166,9 @@ and an EPG-enabled native build. Requests survive restarts and use the current
 debug setting at playback. Base64 is not encryption: credentials remain readable.
 Only use player arguments from trusted sources. Malformed payloads are rejected.
 
-Ordinary type-5002 file/URL paths are also reusable and are forwarded unchanged
+Ordinary type-5003 file/URL paths are also reusable and are forwarded unchanged
 to exteplayer3 without extra arguments, for example
-`eServiceReference(5002, 0, "/media/hdd/movie.ts")`. Reserved request prefixes
+`eServiceReference(SERVICE_TYPE, 0, "/media/hdd/movie.ts")`. Reserved request prefixes
 retain their semantics; invalid payloads or private tokens never fall back to media.
 
 ## Subtitles
@@ -200,6 +200,7 @@ the target SDK tools.
 
 ## Compatibility
 
-The plugin uses service type `5002`, matching ServiceApp's ServiceExtEplayer3.
-It must not be installed alongside the original ServiceApp because both plugins
-register the same service type.
+The plugin uses service type `5003`, distinct from ServiceApp's ServiceExtEplayer3
+type `5002`. To change it, edit `kServiceType` in `src/native/service.cpp` and
+rebuild the native extension. Python's `SERVICE_TYPE` uses the same value.
+Existing bouquet references retain their old type and must be updated separately.

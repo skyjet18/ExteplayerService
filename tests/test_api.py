@@ -43,7 +43,15 @@ class RequestApiTest(unittest.TestCase):
 	@classmethod
 	def setUpClass(cls):
 		sys.modules["enigma"] = types.SimpleNamespace(eServiceReference=FakeServiceReference)
+		sys.modules["plugin._native"] = types.SimpleNamespace(SERVICE_TYPE=7239)
 		cls.api = importlib.import_module("plugin.api")
+
+	def test_service_type_comes_from_native_module(self):
+		package = importlib.import_module("plugin")
+		ref = self.api.makeServiceReference("https://example.test/video")
+		self.assertEqual(package.SERVICE_TYPE, 7239)
+		self.assertEqual(ref.type, package.SERVICE_TYPE)
+		self.api.consumeRequest(ref.getPath())
 
 	def test_request_is_consumed_once(self):
 		ref = self.api.makeServiceReference("https://example.test/video", ["-u", "Test Agent"])
@@ -233,7 +241,7 @@ class RequestApiTest(unittest.TestCase):
 
 	def test_non_token_requests_have_no_controller(self):
 		for path in ("url", self.api.makeRequestUrl("url"), "exteplayerservice://unknown"):
-			ref = FakeServiceReference(5002, 0, path)
+			ref = FakeServiceReference(self.api.SERVICE_TYPE, 0, path)
 			self.assertIsNone(self.api.getController(ref))
 		self.assertIsNone(self.api.PlaybackRequest("url", (), False).controller)
 
