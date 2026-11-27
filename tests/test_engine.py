@@ -1,8 +1,12 @@
+import gc
 import importlib
 import os
+import signal
+import subprocess
 import sys
 import types
 import unittest
+import weakref
 from unittest import mock
 
 from test_api import FakeServiceReference
@@ -33,6 +37,8 @@ class FakeConsole:
 		self.executed = None
 		self.writes = []
 		self.active = True
+		self.pid = 12345
+		self.kill_calls = 0
 
 	def execute(self, *argv):
 		self.executed = argv
@@ -45,7 +51,54 @@ class FakeConsole:
 		self.writes.append(value)
 
 	def kill(self):
+		self.kill_calls += 1
 		self.active = False
+
+	def getPID(self):
+		return self.pid
+
+	def finish(self, retval=0):
+		self.active = False
+		for callback in tuple(self.appClosed):
+			callback(retval)
+
+
+class ProcessConsole(FakeConsole):
+	def __init__(self, program):
+		super().__init__()
+		self.program = program
+		self.process = None
+
+	def execute(self, *argv):
+		self.executed = argv
+		self.process = subprocess.Popen(
+			[sys.executable, "-c", self.program], stdin=subprocess.PIPE,
+			stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+		self.pid = self.process.pid
+		return 0
+
+	def write(self, value):
+		super().write(value)
+		self.process.stdin.write(value.encode())
+		self.process.stdin.flush()
+
+	def finish(self, retval=0):
+		# Model the container's hangup path: reap before invoking appClosed.
+		retval = self.process.wait(timeout=5)
+		self.closePipes()
+		super().finish(retval)
+
+	def closePipes(self):
+		self.active = False
+		for stream in (self.process.stdin, self.process.stdout, self.process.stderr):
+			stream.close()
+
+	def cleanup(self):
+		if self.process is not None:
+			if self.process.poll() is None:
+				self.process.kill()
+			self.process.wait(timeout=5)
+			self.closePipes()
 
 
 class FakeBridge:
@@ -81,9 +134,14 @@ class EngineTest(unittest.TestCase):
 		cls.engine_module = importlib.import_module("plugin.engine")
 
 	def setUp(self):
+		self.addCleanup(self.finishClosingEngines)
 		config_open = mock.patch("plugin.api.open", create=True, side_effect=FileNotFoundError)
 		config_open.start()
 		self.addCleanup(config_open.stop)
+
+	def finishClosingEngines(self):
+		for engine in tuple(self.engine_module._closing_engines):
+			engine.console.finish()
 
 	def test_global_config_reaches_player_as_literal_argument_vector(self):
 		api = importlib.import_module("plugin.api")
@@ -259,6 +317,138 @@ class EngineTest(unittest.TestCase):
 		with self.assertRaises(RuntimeError):
 			controller.subscribe("FINAL", lambda key, value: None)
 
+	def test_close_keeps_console_until_child_is_reaped(self):
+		engine, bridge = self.makeEngine()
+		engine.start()
+		console = engine.console
+		engine.stop()
+		engine.close()
+		self.assertIs(engine.console, console)
+		self.assertEqual(console.kill_calls, 0)
+		self.assertIn(engine._appClosed, console.appClosed)
+		self.assertIsNone(engine.bridge)
+		console.finish()
+		self.assertIsNone(engine.console)
+		self.assertEqual(console.appClosed, [])
+		self.assertEqual(bridge.events, [])
+
+	def test_close_starts_graceful_stop_once_and_disables_polling(self):
+		engine, bridge = self.makeEngine()
+		engine.start()
+		engine.started = True
+		console = engine.console
+		engine.close()
+		engine.close()
+		engine.stop()
+		engine._poll()
+		self.assertEqual(console.writes, ["q\n"])
+		self.assertEqual(engine.stop_timer.started, (engine.STOP_TIMEOUT_MS, True))
+		self.assertIn(engine, self.engine_module._closing_engines)
+		console.finish()
+		self.assertNotIn(engine, self.engine_module._closing_engines)
+		self.assertIsNone(engine.stop_timer.started)
+
+	def test_closed_engine_is_retained_until_reaping_even_after_garbage_collection(self):
+		engine, bridge = self.makeEngine()
+		engine.start()
+		engine.close()
+		reference = weakref.ref(engine)
+		del engine
+		gc.collect()
+		self.assertIsNotNone(reference())
+		reference().console.finish()
+		gc.collect()
+		self.assertIsNone(reference())
+
+	def test_stop_timeout_signals_group_without_disabling_reaping(self):
+		engine, bridge = self.makeEngine()
+		engine.start()
+		engine.stop()
+		console = engine.console
+		with mock.patch("plugin.engine.os.killpg") as kill_group:
+			engine._forceStop()
+		kill_group.assert_called_once_with(console.pid, signal.SIGKILL)
+		self.assertEqual(console.kill_calls, 0)
+		self.assertIs(engine.console, console)
+		self.assertIn(engine._appClosed, console.appClosed)
+		console.finish(-signal.SIGKILL)
+		self.assertEqual(bridge.events, ["stop"])
+
+	def test_timeout_signal_error_is_reported_and_keeps_exit_callback(self):
+		engine, bridge = self.makeEngine()
+		engine.start()
+		engine.close()
+		console = engine.console
+		with mock.patch("plugin.engine.os.killpg", side_effect=ProcessLookupError("already exited")), mock.patch(
+				"plugin.engine.traceback.print_exc") as report:
+			engine._forceStop()
+		report.assert_called_once_with()
+		self.assertIn(engine._appClosed, console.appClosed)
+		console.finish()
+		self.assertNotIn(engine, self.engine_module._closing_engines)
+
+	def test_close_during_start_event_does_not_restart_polling(self):
+		engine, bridge = self.makeEngine()
+		engine.start()
+		console = engine.console
+		with mock.patch.object(bridge, "emit", side_effect=lambda event: engine.close()):
+			engine._stderrAvail(b'{"PLAYBACK_PLAY":{"sts":0}}\n')
+		self.assertIsNone(engine.poll_timer.started)
+		self.assertEqual(console.writes, ["q\n"])
+		console.finish()
+
+	def test_late_playback_start_does_not_undo_stop(self):
+		engine, bridge = self.makeEngine()
+		engine.start()
+		engine.stop()
+		engine._stderrAvail(b'{"PLAYBACK_PLAY":{"sts":0}}\n')
+		self.assertFalse(engine.started)
+		self.assertIsNone(engine.poll_timer.started)
+		self.assertEqual(bridge.events, [])
+
+	def test_real_children_are_reaped_after_close_and_timeout(self):
+		programs = (
+			"import sys; sys.exit(0 if sys.stdin.readline() == 'q\\n' else 1)",
+			"import time; time.sleep(30)",
+		)
+		for force, program in enumerate(programs):
+			with self.subTest(force=force):
+				console = ProcessConsole(program)
+				engine = self.engine_module.PlayerEngine(
+					FakeBridge(), types.SimpleNamespace(url="url", argv=()),
+					console_factory=lambda: console, timer_factory=FakeTimer)
+				self.addCleanup(engine.close)
+				self.addCleanup(console.cleanup)
+				engine.start()
+				pid = console.getPID()
+				engine.stop()
+				engine.close()
+				self.assertEqual(console.kill_calls, 0)
+				if force:
+					engine._forceStop()
+				console.finish()
+				self.assertEqual(console.process.returncode, -signal.SIGKILL if force else 0)
+				with self.assertRaises(ChildProcessError):
+					os.waitpid(pid, os.WNOHANG)
+				self.assertIsNone(engine.console)
+				self.assertNotIn(engine, self.engine_module._closing_engines)
+
+	def test_real_early_failure_is_reaped_before_service_close(self):
+		console = ProcessConsole("import sys; sys.exit(1)")
+		engine = self.engine_module.PlayerEngine(
+			FakeBridge(), types.SimpleNamespace(url="url", argv=()),
+			console_factory=lambda: console, timer_factory=FakeTimer)
+		self.addCleanup(engine.close)
+		self.addCleanup(console.cleanup)
+		engine.start()
+		pid = console.getPID()
+		console.finish()
+		self.assertEqual(engine.bridge.events, ["error"])
+		engine.close()
+		with self.assertRaises(ChildProcessError):
+			os.waitpid(pid, os.WNOHANG)
+		self.assertNotIn(engine, self.engine_module._closing_engines)
+
 	def test_failed_launch_and_natural_exit_detach_controllers(self):
 		engine, controller = self.makeControlledEngine()
 		with mock.patch.object(FakeConsole, "execute", return_value=1):
@@ -367,6 +557,9 @@ class EngineTest(unittest.TestCase):
 		engine._stderrAvail(b'{"J":{"ms":1200},"PLAYBACK_PAUSE":{"sts":0},"CUSTOM":1}\n{"CUSTOM":2}\n')
 		self.assertEqual(feedback, [])
 		self.assertFalse(engine.paused)
+		self.assertIs(engine.console, console)
+		self.assertIn(engine._appClosed, console.appClosed)
+		console.finish()
 		self.assertIsNone(engine.console)
 		self.assertEqual(console.stderrAvail, [])
 		self.assertEqual(console.appClosed, [])

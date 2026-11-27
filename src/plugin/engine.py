@@ -1,9 +1,15 @@
+import os
+import signal
 import traceback
 
 from enigma import eConsoleAppContainer, eEnv, eTimer
 
 from . import protocol
 from .api import _registerSpaceEngine, _unregisterSpaceEngine
+
+
+# Native service destruction must not release the console before child reaping.
+_closing_engines = set()
 
 
 class PlayerEngine:
@@ -61,7 +67,7 @@ class PlayerEngine:
 		return 0
 
 	def stop(self):
-		if self.console is None:
+		if self.console is None or self.stopping:
 			return 0
 		self.stopping = True
 		self.poll_timer.stop()
@@ -72,11 +78,12 @@ class PlayerEngine:
 	def close(self):
 		self._detachController()
 		self.poll_timer.stop()
-		self.stop_timer.stop()
-		if self.console is not None:
-			self.console.kill()
-		self._detachConsole()
 		self.bridge = None
+		if self.console is None:
+			self.stop_timer.stop()
+			return
+		_closing_engines.add(self)
+		self.stop()
 
 	def pause(self):
 		return self._write(protocol.COMMAND_PAUSE)
@@ -121,6 +128,8 @@ class PlayerEngine:
 		return 0
 
 	def _poll(self):
+		if self._closed or self.stopping:
+			return
 		if self.started and not self.paused:
 			self._write(protocol.COMMAND_POSITION)
 		self._updateSubtitle()
@@ -142,8 +151,12 @@ class PlayerEngine:
 
 	def _handleValue(self, key, value):
 		if key == "PLAYBACK_PLAY" and self._success(value):
+			if self.stopping:
+				return
 			self.started = True
 			self.bridge.emit("start")
+			if self._closed or self.stopping:
+				return
 			for command in (protocol.COMMAND_LENGTH, protocol.COMMAND_AUDIO_LIST,
 					protocol.COMMAND_AUDIO_CURRENT, protocol.COMMAND_SUBTITLE_LIST,
 					protocol.COMMAND_SUBTITLE_CURRENT):
@@ -233,7 +246,14 @@ class PlayerEngine:
 
 	def _forceStop(self):
 		if self.console is not None and self.console.running():
-			self.console.kill()
+			try:
+				pid = self.console.getPID()
+				if pid <= 0:
+					raise ValueError("Cannot terminate player: invalid process ID %s" % pid)
+				# Container.kill() closes the watchers before their waitpid() runs.
+				os.killpg(pid, signal.SIGKILL)
+			except (OSError, ValueError):
+				traceback.print_exc()
 
 	def _appClosed(self, retval):
 		self.poll_timer.stop()
@@ -254,6 +274,7 @@ class PlayerEngine:
 
 	def _detachConsole(self):
 		self._detachController()
+		_closing_engines.discard(self)
 		if self.console is None:
 			return
 		if self._stderrAvail in self.console.stderrAvail:

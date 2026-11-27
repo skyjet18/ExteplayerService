@@ -180,6 +180,12 @@ still delivers final responses until process exit. Subscribing after closure
 raises `RuntimeError`. `getController()` returns `None` for direct media references,
 HTTP requests, and unknown tokens; controllers are not serialized.
 
+Service closure releases controllers and bridge callbacks immediately, but
+retains the player console until Enigma2 has reaped the child and reported its
+exit. Stop sends `q` and allows up to three seconds for graceful shutdown. On
+timeout, the player process group receives SIGKILL without disabling the console's
+pipe watchers, so forced exits are also reaped without blocking the main thread.
+
 ## Space Controllers
 
 Named spaces let a controller be created and subscribed before a persistent HTTP
