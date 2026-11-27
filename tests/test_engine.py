@@ -80,6 +80,23 @@ class EngineTest(unittest.TestCase):
 		sys.modules["plugin._native"] = types.SimpleNamespace(SERVICE_TYPE=7239)
 		cls.engine_module = importlib.import_module("plugin.engine")
 
+	def setUp(self):
+		config_open = mock.patch("plugin.api.open", create=True, side_effect=FileNotFoundError)
+		config_open.start()
+		self.addCleanup(config_open.stop)
+
+	def test_global_config_reaches_player_as_literal_argument_vector(self):
+		api = importlib.import_module("plugin.api")
+		path = api.makeRequestUrl("url", ("-u", "Caller"))
+		with mock.patch("plugin.api.open", mock.mock_open(read_data="-u Default\n-x $(literal); value\n-v\n")):
+			request = api.consumeRequest(path)
+		engine = self.engine_module.PlayerEngine(
+			FakeBridge(), request, console_factory=FakeConsole, timer_factory=FakeTimer)
+		self.addCleanup(engine.close)
+		self.assertEqual(engine.start(), 0)
+		self.assertEqual(engine.console.executed, (
+			"/usr/bin/exteplayer3", "url", "-x", "$(literal); value", "-v", "-u", "Caller"))
+
 	def makeEngine(self, argv=("-u", "Agent; $(touch /tmp/no)")):
 		bridge = FakeBridge()
 		request = types.SimpleNamespace(url="https://example.test/live", argv=argv)

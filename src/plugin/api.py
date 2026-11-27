@@ -3,7 +3,7 @@ import json
 import re
 import traceback
 import weakref
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from threading import RLock
 from typing import Optional
 from uuid import uuid4
@@ -237,13 +237,38 @@ def makeRequestUrl(url, argv=(), space=None):
 	return _HTTP_REQUEST_SCHEME + (space + "/" if space else "") + encoded
 
 
+def _withGlobalConfig(request):
+	if request is None:
+		return None
+	argv = []
+	try:
+		with open("/etc/exteplayer3.conf", encoding="utf-8") as config:
+			for line_number, line in enumerate(config, 1):
+				line = line.strip()
+				if not line or line.startswith("#"):
+					continue
+				parts = _validate_text(line, "config line %s" % line_number).split(None, 1)
+				name = parts[0]
+				if not name.startswith("-") or name in ("-", "--"):
+					raise ValueError("invalid option name on config line %s" % line_number)
+				if name not in request.argv:
+					argv.extend(parts)
+	except FileNotFoundError:
+		return request
+	except (OSError, ValueError):
+		traceback.print_exc()
+		return request
+	return replace(request, argv=tuple(argv) + request.argv)
+
+
 def consumeRequest(path):
 	if not isinstance(path, str) or not path or "\0" in path:
 		return None
 	if path.startswith(_REQUEST_SCHEME):
 		token = path[len(_REQUEST_SCHEME):]
 		with _request_lock:
-			return _requests.pop(token, None)
+			request = _requests.pop(token, None)
+		return _withGlobalConfig(request)
 	if path.startswith(_HTTP_REQUEST_SCHEME):
 		encoded = path[len(_HTTP_REQUEST_SCHEME):]
 		space = None
@@ -267,5 +292,5 @@ def consumeRequest(path):
 		except (TypeError, ValueError):
 			return None
 		controller = getControllerBySpace(space) if space is not None else None
-		return PlaybackRequest(url, argv, _debug, controller, space)
-	return PlaybackRequest(path, (), _debug)
+		return _withGlobalConfig(PlaybackRequest(url, argv, _debug, controller, space))
+	return _withGlobalConfig(PlaybackRequest(path, (), _debug))

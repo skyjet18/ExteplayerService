@@ -7,6 +7,7 @@ import sys
 import types
 import unittest
 import weakref
+from unittest import mock
 
 
 ROOT = os.path.dirname(os.path.dirname(__file__))
@@ -45,6 +46,88 @@ class RequestApiTest(unittest.TestCase):
 		sys.modules["enigma"] = types.SimpleNamespace(eServiceReference=FakeServiceReference)
 		sys.modules["plugin._native"] = types.SimpleNamespace(SERVICE_TYPE=7239)
 		cls.api = importlib.import_module("plugin.api")
+
+	def setUp(self):
+		config_open = mock.patch("plugin.api.open", create=True, side_effect=FileNotFoundError)
+		self.config_open = config_open.start()
+		self.addCleanup(config_open.stop)
+
+	def test_global_config_parsing_and_literal_values(self):
+		self.config_open.side_effect = None
+		self.config_open.return_value = mock.mock_open(read_data=(
+			"\n  # comment\n  -u\tGlobal  Agent  \n-v\n"
+			"-x $(touch /tmp/no); # literal\n-a 1\n-a 2\n")).return_value
+		request = self.api.consumeRequest("/media/movie.ts")
+		self.config_open.assert_called_once_with("/etc/exteplayer3.conf", encoding="utf-8")
+		self.assertEqual(request.argv, (
+			"-u", "Global  Agent", "-v", "-x", "$(touch /tmp/no); # literal",
+			"-a", "1", "-a", "2"))
+
+	def test_global_config_merges_all_request_forms_and_preserves_metadata(self):
+		self.addCleanup(self.api.releaseControllerBySpace, "config-test")
+		argv = ("-u", "", "-a", "3", "-v")
+		ref = self.api.makeServiceReference("url", argv)
+		controller = self.api.getController(ref)
+		paths = (
+			ref.getPath(), self.api.makeRequestUrl("url", argv),
+			self.api.makeRequestUrl("url", argv, space="config-test"), "url")
+		with mock.patch("plugin.api.open", mock.mock_open(
+				read_data="-u Default\n-a 1\n-a 2\n-v\n-x value\n")):
+			for path in paths:
+				with self.subTest(path=path):
+					request = self.api.consumeRequest(path)
+					self.assertEqual(request.url, "url")
+					expected = ("-u", "Default", "-a", "1", "-a", "2", "-v", "-x", "value")
+					self.assertEqual(request.argv, expected if path == "url" else ("-x", "value") + argv)
+					if path == ref.getPath():
+						self.assertIs(request.controller, controller)
+					elif request.space is not None:
+						self.assertEqual(request.space, "config-test")
+						self.assertIs(request.controller, self.api.getControllerBySpace("config-test"))
+			self.assertIsNone(self.api.consumeRequest(ref.getPath()))
+
+	def test_global_config_matches_exact_names_only(self):
+		with mock.patch("plugin.api.open", mock.mock_open(read_data="-a 1\n-u Default\n")):
+			argv = ("-abc", "-uAttached")
+			request = self.api.consumeRequest(self.api.makeRequestUrl("url", argv))
+			self.assertEqual(request.argv, ("-a", "1", "-u", "Default") + argv)
+
+	def test_global_config_is_reloaded_at_consumption(self):
+		ref = self.api.makeServiceReference("url")
+		http_path = self.api.makeRequestUrl("url")
+		self.api.setDebug(True)
+		self.addCleanup(self.api.setDebug, False)
+		for value, path in (("first", ref.getPath()), ("second", http_path), ("third", http_path)):
+			with mock.patch("plugin.api.open", mock.mock_open(read_data="-u " + value)):
+				request = self.api.consumeRequest(path)
+				self.assertEqual(request.argv, ("-u", value))
+				self.assertEqual(request.debug, path != ref.getPath())
+
+	def test_global_config_missing_file_is_silent(self):
+		with mock.patch.object(self.api.traceback, "print_exc") as report:
+			path = self.api.makeRequestUrl("url", ("-u", "Caller"))
+			self.assertEqual(self.api.consumeRequest(path).argv, ("-u", "Caller"))
+			report.assert_not_called()
+
+	def test_global_config_errors_report_and_discard_partial_defaults(self):
+		path = self.api.makeRequestUrl("url", ("-u", "Caller"))
+		for content in ("-a 1\ninvalid value\n", "-a 1\n-x bad\0value\n", "-a 1\n--\n"):
+			with self.subTest(content=content), mock.patch(
+					"plugin.api.open", mock.mock_open(read_data=content)), mock.patch.object(
+					self.api.traceback, "print_exc") as report:
+				self.assertEqual(self.api.consumeRequest(path).argv, ("-u", "Caller"))
+				report.assert_called_once_with()
+		for error in (PermissionError("denied"), UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid")):
+			with self.subTest(error=error), mock.patch(
+					"plugin.api.open", side_effect=error), mock.patch.object(
+					self.api.traceback, "print_exc") as report:
+				self.assertEqual(self.api.consumeRequest(path).argv, ("-u", "Caller"))
+				report.assert_called_once_with()
+		with mock.patch("plugin.api.open", mock.mock_open()) as config_open, mock.patch.object(
+				self.api.traceback, "print_exc") as report:
+			config_open.return_value.__iter__.side_effect = OSError("read failed")
+			self.assertEqual(self.api.consumeRequest(path).argv, ("-u", "Caller"))
+			report.assert_called_once_with()
 
 	def test_service_type_comes_from_native_module(self):
 		package = importlib.import_module("plugin")
@@ -213,6 +296,7 @@ class RequestApiTest(unittest.TestCase):
 		for path in (None, 1, "", "bad\0path", "exteplayerservice://", "exteplayerservice://unknown"):
 			with self.subTest(path=path):
 				self.assertIsNone(self.api.consumeRequest(path))
+		self.config_open.assert_not_called()
 
 
 	def test_controller_lookup_survives_request_consumption(self):

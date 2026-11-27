@@ -48,6 +48,37 @@ ref = makeServiceReference(url, arguments, base_ref=original_ref)
 References created by this API are runtime-only and one-shot. Playback consumes
 the associated request, so they must not be saved in bouquets or reused.
 
+## Global Player Defaults
+
+The optional `/etc/exteplayer3.conf` file supplies default player arguments for
+all playback requests, including direct file/URL paths. It is read as UTF-8 at
+each playback request's consumption, so changes apply without restarting Enigma.
+
+```text
+# One command-line option per line, including its leading dash
+-u Example client
+-a 1
+```
+
+Use `name value` for an option with a value, or just `name` for a flag that takes
+no value. Blank lines and full-line `#` comments are ignored. Surrounding
+whitespace is trimmed; the first whitespace separates the option name from its
+value, whose internal spaces are preserved. Quotes, inline `#` characters,
+variables, and shell expressions are literal, not interpreted.
+
+Global entries are prepended to the caller's arguments. If a global option name
+exactly matches a caller argument element, all global entries for that name are
+omitted. Pass caller options and values as separate elements (for example
+`["-u", "Caller client"]`); attached values, grouped short flags, and option
+aliases are not normalized. Other repeated global entries retain their file
+order. Caller arguments are never changed.
+
+A missing file is normal. Other read/decoding errors, NUL characters, or invalid
+option names are reported through the plugin's traceback logging, and the entire
+config is ignored for that request. Names must start with a dash and cannot be
+just `-` or `--`; supported options and their value requirements remain the
+responsibility of exteplayer3. The plugin does not create this file.
+
 ## Player Control and Feedback
 
 Use `getController(ref)` with a reference returned by `makeServiceReference()`
@@ -167,7 +198,7 @@ debug setting at playback. Base64 is not encryption: credentials remain readable
 Only use player arguments from trusted sources. Malformed payloads are rejected.
 
 Ordinary type-5003 file/URL paths are also reusable and are forwarded unchanged
-to exteplayer3 without extra arguments, for example
+to exteplayer3 with any global defaults, for example
 `eServiceReference(SERVICE_TYPE, 0, "/media/hdd/movie.ts")`. Reserved request prefixes
 retain their semantics; invalid payloads or private tokens never fall back to media.
 
