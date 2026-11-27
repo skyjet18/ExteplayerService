@@ -51,7 +51,9 @@ class PlayerEngine:
 		self.console.stderrAvail.append(self._stderrAvail)
 		self.console.appClosed.append(self._appClosed)
 		executable = eEnv.resolve("$bindir/exteplayer3")
-		result = self.console.execute(executable, self.request.url, *self.request.argv)
+
+		result = self.console.execute(executable, executable, self.request.url, *self.request.argv)
+
 		if result:
 			self._detachConsole()
 			self.bridge.emit("error")
