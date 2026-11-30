@@ -1,6 +1,7 @@
 import os
 from pathlib import Path
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -12,7 +13,7 @@ PLUGIN_SOURCE = os.path.join(ROOT, "src")
 if PLUGIN_SOURCE not in sys.path:
 	sys.path.insert(0, PLUGIN_SOURCE)
 
-from plugin.playerconfig import OPTIONS, InvalidValue, PlayerConfig, saveConfig
+from plugin.playerconfig import OPTIONS, InvalidValue, PlayerConfig, parseConfig, playerCommand, playerExecutable, saveConfig
 
 
 class PlayerConfigTest(unittest.TestCase):
@@ -144,6 +145,63 @@ class PlayerConfigTest(unittest.TestCase):
 		self.assertTrue(self.path.is_symlink())
 		self.assertEqual(target.read_text(), "-u Agent\n-e\n")
 		self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o640)
+
+	def test_sections_parse_and_preserve_literal_values(self):
+		config = PlayerConfig(
+			"-u First\n[dirs]\n /path with spaces \n# comment\n"
+			"[env]\n NAME  hello  world  \nEMPTY\nNAME last value\n"
+			"[parameters]\n-v\n[dirs]\n/second\n")
+		self.assertEqual(parseConfig(config.lines), (
+			(("-u", "First"), ("-v",)), ("/path with spaces", "/second"),
+			(("NAME", "last value"), ("EMPTY", ""))))
+
+	def test_invalid_sections_and_environment_are_rejected(self):
+		for text in ("[unknown]\n", " [env]\n", "[env] trailing\n", "[env\n",
+				"[env]\n1BAD value\n", "[env]\nBAD=NAME value\n",
+				"[dirs]\n/bad\0path\n"):
+			with self.subTest(text=text), self.assertRaises(ValueError):
+				parseConfig(PlayerConfig(text).lines)
+
+	def test_settings_only_edit_parameter_sections(self):
+		text = ("-a 1\r\n[dirs]\r\n-a 9\r\n/path\r\n"
+			"[env]\r\n-a keep\r\n[parameters]\r\n-e\r\n[env]\r\nNAME value")
+		config = PlayerConfig(text)
+		self.assertEqual(config.values()["-a"], "1")
+		self.assertEqual(config.values()["-e"], "1")
+		self.assertEqual(config.merge({"-a": "2", "-e": "0"}),
+			"[dirs]\r\n-a 9\r\n/path\r\n[env]\r\n-a keep\r\n"
+			"[parameters]\r\n[env]\r\nNAME value\r\n[parameters]\r\n-a 2\r\n")
+
+	def test_directory_search_requires_executable_regular_file(self):
+		first = self.directory / "first"
+		second = self.directory / "second"
+		first.mkdir()
+		second.mkdir()
+		(first / "exteplayer3").write_text("not executable")
+		player = second / "exteplayer3"
+		player.write_text("executable")
+		player.chmod(0o755)
+		self.assertEqual(playerExecutable((str(first), str(second)), "/fallback"), str(player))
+		player.chmod(0o644)
+		self.assertEqual(playerExecutable((str(first), str(second)), "/fallback"), "/fallback")
+
+	def test_child_environment_is_literal_and_does_not_change_parent(self):
+		name = "EXTEPLAYERSERVICE_TEST_VARIABLE"
+		with mock.patch.dict(os.environ, {name: "parent"}):
+			command = playerCommand(sys.executable, ((name, "literal $(x); value"), ("EMPTY", "")),
+				("-c", "import os; print(os.environ[%r]); print(repr(os.environ['EMPTY']))" % name))
+			output = subprocess.check_output((command[0], *command[2:]), text=True)
+			self.assertEqual(output, "literal $(x); value\n''\n")
+			self.assertEqual(os.environ[name], "parent")
+
+	def test_missing_env_binary_is_an_explicit_error(self):
+		with mock.patch("plugin.playerconfig.os.path.isfile", return_value=False):
+			with self.assertRaises(OSError):
+				playerCommand("/player", (("NAME", "value"),))
+
+	def test_environment_launcher_rejects_ambiguous_executable_path(self):
+		with self.assertRaisesRegex(OSError, "path cannot contain"):
+			playerCommand("/path=part/exteplayer3", (("NAME", "value"),))
 
 
 if __name__ == "__main__":

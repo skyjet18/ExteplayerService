@@ -78,6 +78,21 @@ OPTIONS = (
 		kind="selection", choices=(("0", "Auto"), ("1", "Native/FFmpeg"), ("2", "librtmp"))),
 )
 _OPTIONS_BY_NAME = {option.name: option for option in OPTIONS}
+_SECTIONS = frozenset(("parameters", "dirs", "env"))
+
+
+def sectionLines(lines):
+	section = "parameters"
+	for line_number, line in enumerate(lines, 1):
+		text = line.rstrip("\r\n")
+		if text.startswith("[") or text.lstrip().startswith("["):
+			match = re.fullmatch(r"\[([^\[\]]+)\]", text)
+			if match is None or match.group(1) not in _SECTIONS:
+				raise ValueError("invalid section on config line %s" % line_number)
+			section = match.group(1)
+			yield section, line_number, line, True
+		else:
+			yield section, line_number, line, False
 
 
 def parseConfigLine(line, line_number):
@@ -90,6 +105,49 @@ def parseConfigLine(line, line_number):
 	if not parts[0].startswith("-") or parts[0] in ("-", "--"):
 		raise ValueError("invalid option name on config line %s" % line_number)
 	return parts
+
+
+def parseConfig(lines):
+	parameters = []
+	directories = []
+	environment = {}
+	for section, line_number, line, header in sectionLines(lines):
+		if header:
+			continue
+		text = line.strip()
+		if not text or text.startswith("#"):
+			continue
+		if "\0" in text:
+			raise ValueError("config line %s must not contain NUL" % line_number)
+		if section == "parameters":
+			parameters.append(parseConfigLine(line, line_number))
+		elif section == "dirs":
+			directories.append(text)
+		else:
+			parts = text.split(None, 1)
+			if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", parts[0]):
+				raise ValueError("invalid environment name on config line %s" % line_number)
+			environment[parts[0]] = parts[1] if len(parts) == 2 else ""
+	return tuple(parameters), tuple(directories), tuple(environment.items())
+
+
+def playerExecutable(directories, fallback):
+	for directory in directories:
+		path = os.path.abspath(os.path.join(directory, "exteplayer3"))
+		if os.path.isfile(path) and os.access(path, os.X_OK):
+			return path
+	return fallback
+
+
+def playerCommand(executable, environment, arguments=()):
+	if environment:
+		env = "/usr/bin/env"
+		if not os.path.isfile(env) or not os.access(env, os.X_OK):
+			raise OSError("%s is required for exteplayer3 environment overrides" % env)
+		if "=" in executable:
+			raise OSError("exteplayer3 path cannot contain '=' when environment overrides are set")
+		return (env, env, *(name + "=" + value for name, value in environment), executable, *arguments)
+	return (executable, executable, *arguments)
 
 
 class InvalidValue(NamedTuple):
@@ -111,7 +169,9 @@ class PlayerConfig:
 
 	def values(self):
 		values = {option.name: option.default for option in OPTIONS}
-		for line_number, line in enumerate(self.lines, 1):
+		for section, line_number, line, header in sectionLines(self.lines):
+			if header or section != "parameters":
+				continue
 			parts = line.strip().split(None, 1)
 			if not parts or parts[0] not in _OPTIONS_BY_NAME:
 				continue
@@ -125,18 +185,24 @@ class PlayerConfig:
 	def merge(self, values):
 		values = {name: _OPTIONS_BY_NAME[name].normalize(value) for name, value in values.items()}
 		lines = []
-		for line in self.lines:
+		section = "parameters"
+		for section, _, line, header in sectionLines(self.lines):
 			parts = line.strip().split(None, 1)
-			if not parts or parts[0] not in values:
+			if header or section != "parameters" or not parts or parts[0] not in values:
 				lines.append(line)
 		newline = "\r\n" if self.text.split("\n", 1)[0].endswith("\r") else "\n"
+		additions = []
 		for option in OPTIONS:
 			value = values.get(option.name, option.default)
 			if value == option.default:
 				continue
+			additions.append(option.name + ("" if option.kind == "flag" else " " + value) + newline)
+		if additions:
 			if lines and not lines[-1].endswith(("\r", "\n")):
 				lines.append(newline)
-			lines.append(option.name + ("" if option.kind == "flag" else " " + value) + newline)
+			if section != "parameters":
+				lines.append("[parameters]" + newline)
+			lines.extend(additions)
 		return "".join(lines)
 
 

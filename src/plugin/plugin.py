@@ -4,18 +4,17 @@ from os.path import isfile
 
 from Components.ActionMap import ActionMap
 from Components.ConfigList import ConfigListScreen
-from Components.Console import Console
 from Components.Label import Label
 from Components.config import ConfigInteger, ConfigSelection, ConfigSubsection, ConfigText, ConfigYesNo, config, getConfigListEntry
 from Plugins.Plugin import PluginDescriptor
 from Screens.InfoBar import InfoBar, MoviePlayer
 from Screens.MessageBox import MessageBox
 from Screens.Screen import Screen
-from enigma import eEnv
+from enigma import eConsoleAppContainer, eEnv
 
 from . import _native  # noqa: F401 - loading the module registers the service
 from .api import makeServiceReference, setDebug
-from .playerconfig import CONFIG_PATH, OPTIONS, InvalidValue, PlayerConfig, saveConfig
+from .playerconfig import CONFIG_PATH, OPTIONS, InvalidValue, PlayerConfig, parseConfig, playerCommand, playerExecutable, saveConfig
 
 
 if not hasattr(config.plugins, "exteplayerservice"):
@@ -38,11 +37,13 @@ class ExteplayerServiceSettings(Screen, ConfigListScreen):
 		Screen.__init__(self, session)
 		self.read_error = None
 		try:
-			values = PlayerConfig.load().values()
-		except (OSError, UnicodeError) as error:
+			self.player_config = PlayerConfig.load()
+			values = self.player_config.values()
+		except (OSError, UnicodeError, ValueError) as error:
 			traceback.print_exc()
 			self.read_error = "Cannot read %s: %s" % (CONFIG_PATH, error)
-			values = PlayerConfig().values()
+			self.player_config = PlayerConfig()
+			values = self.player_config.values()
 		self.options = {}
 		self.invalid_options = {}
 		entries = [getConfigListEntry("Debug logging", config.plugins.exteplayerservice.debug,
@@ -98,12 +99,34 @@ class ExteplayerServiceSettings(Screen, ConfigListScreen):
 		self.session.open(MessageBox, self.read_error, type=MessageBox.TYPE_ERROR)
 
 	def detectPlayer(self):
-		executable = eEnv.resolve("$bindir/exteplayer3")
+		try:
+			_, directories, environment = parseConfig(self.player_config.lines)
+		except ValueError:
+			traceback.print_exc()
+			directories, environment = (), ()
+		executable = playerExecutable(directories, eEnv.resolve("$bindir/exteplayer3"))
 		if not isfile(executable):
 			self["status"].setText("exteplayer3 is not installed")
 			return
-		self.console = Console()
-		self.console.ePopen([executable], self.playerDetected)
+		try:
+			command = playerCommand(executable, environment)
+		except OSError as error:
+			traceback.print_exc()
+			self["status"].setText("Cannot start exteplayer3: %s" % error)
+			return
+		self.player_output = []
+		self.console = eConsoleAppContainer()
+		self.console.dataAvail.append(self.player_output.append)
+		self.console.appClosed.append(self._playerDetectionClosed)
+		result = self.console.execute(*command)
+		if result:
+			self._playerDetectionClosed(result)
+
+	def _playerDetectionClosed(self, retval):
+		self.console.dataAvail.remove(self.player_output.append)
+		self.console.appClosed.remove(self._playerDetectionClosed)
+		self.console = None
+		self.playerDetected(b"".join(self.player_output).decode("utf-8", errors="replace"), retval, None)
 
 	def playerDetected(self, output, retval, extra_args):
 		version = None

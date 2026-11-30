@@ -6,6 +6,7 @@ from enigma import eConsoleAppContainer, eEnv, eTimer
 
 from . import protocol
 from .api import _registerSpaceEngine, _unregisterSpaceEngine
+from .playerconfig import playerCommand, playerExecutable
 
 
 # Native service destruction must not release the console before child reaping.
@@ -53,12 +54,19 @@ class PlayerEngine:
 	def start(self):
 		if self._closed or self.console is not None:
 			return -1
+		executable = playerExecutable(getattr(self.request, "directories", ()),
+			eEnv.resolve("$bindir/exteplayer3"))
+		try:
+			command = playerCommand(executable, getattr(self.request, "environment", ()),
+				(self.request.url, *self.request.argv))
+		except OSError:
+			traceback.print_exc()
+			self.bridge.emit("error")
+			return -1
 		self.console = self.console_factory()
 		self.console.stderrAvail.append(self._stderrAvail)
 		self.console.appClosed.append(self._appClosed)
-		executable = eEnv.resolve("$bindir/exteplayer3")
-
-		result = self.console.execute(executable, executable, self.request.url, *self.request.argv)
+		result = self.console.execute(*command)
 
 		if result:
 			self._detachConsole()

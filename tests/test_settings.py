@@ -91,7 +91,8 @@ class SettingsTest(unittest.TestCase):
 			"Screens.InfoBar": types.SimpleNamespace(InfoBar=types.SimpleNamespace(instance=None), MoviePlayer=FakeScreen),
 			"Screens.MessageBox": types.SimpleNamespace(MessageBox=types.SimpleNamespace(TYPE_ERROR=1)),
 			"Screens.Screen": types.SimpleNamespace(Screen=FakeScreen),
-			"enigma": types.SimpleNamespace(eEnv=mock.Mock(), eServiceReference=FakeServiceReference),
+			"enigma": types.SimpleNamespace(eEnv=mock.Mock(), eConsoleAppContainer=mock.Mock(),
+				eServiceReference=FakeServiceReference),
 			"plugin._native": types.SimpleNamespace(SERVICE_TYPE=7239),
 		}
 		for package in ("Components", "Plugins", "Screens"):
@@ -226,6 +227,32 @@ class SettingsTest(unittest.TestCase):
 			screen.save()
 			self.assertTrue(screen.closed)
 			self.assertEqual(path.read_text(), "-M custom\n# external\n-u new\n-e\n")
+
+	def test_detection_uses_configured_player_and_environment(self):
+		with tempfile.TemporaryDirectory() as directory:
+			player = Path(directory) / "exteplayer3"
+			player.write_text("test")
+			player.chmod(0o755)
+			screen = self.screen("[dirs]\n%s\n[env]\nNAME value\n" % directory)
+			console = mock.Mock()
+			console.dataAvail = []
+			console.appClosed = []
+			console.execute.return_value = 0
+			self.plugin.eConsoleAppContainer.return_value = console
+			screen.detectPlayer()
+			console.execute.assert_called_once_with(
+				"/usr/bin/env", "/usr/bin/env", "NAME=value", str(player))
+			console.dataAvail[0](b'{"EPLAYER3_EXTENDED":{"version":"1"}}\n')
+			console.appClosed[0](0)
+			self.assertIn("version 1", screen["status"].text)
+			self.assertIsNone(screen.console)
+
+	def test_invalid_section_prevents_settings_save(self):
+		screen = self.screen("[unknown]\n-e\n")
+		screen.save()
+		self.save.assert_not_called()
+		self.assertFalse(screen.closed)
+		self.assertIn("invalid section", self.session.open.call_args.args[1])
 
 
 if __name__ == "__main__":

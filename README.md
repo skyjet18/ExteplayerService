@@ -59,21 +59,50 @@ the associated request, so they must not be saved in bouquets or reused.
 
 ## Global Player Defaults
 
-The optional `/etc/exteplayer3.conf` file supplies default player arguments for
-all playback requests, including direct file/URL paths. It is read as UTF-8 at
-each playback request's consumption, so changes apply without restarting Enigma.
+The optional `/etc/exteplayer3.conf` file supplies player arguments, executable
+search directories, and environment overrides for all playback requests,
+including direct file/URL paths. It is read as UTF-8 at each playback request's
+consumption, so changes apply without restarting Enigma.
 
 ```text
 # One command-line option per line, including its leading dash
 -u Example client
 -a 1
+
+[dirs]
+/opt/custom player/bin
+/usr/local/bin
+
+[env]
+MY_VARIABLE a literal value
+EMPTY_VARIABLE
+
+[parameters]
+-v
 ```
 
-Use `name value` for an option with a value, or just `name` for a flag that takes
-no value. Blank lines and full-line `#` comments are ignored. Surrounding
-whitespace is trimmed; the first whitespace separates the option name from its
-value, whose internal spaces are preserved. Quotes, inline `#` characters,
-variables, and shell expressions are literal, not interpreted.
+The initial section is `[parameters]`, so its header may be omitted. Headers
+must occupy the whole line and can be repeated. Blank lines and full-line `#`
+comments are ignored. Surrounding whitespace is trimmed. Quotes, inline `#`
+characters, variables, and shell expressions are literal, not interpreted.
+
+In `[parameters]`, use `name value` for an option with a value, or just `name`
+for a flag. The first whitespace separates the option name from its value,
+whose internal spaces are preserved.
+
+In `[dirs]`, list one directory per line. The first containing an executable
+regular file named `exteplayer3` is selected; otherwise the existing Enigma2
+`$bindir/exteplayer3` path is used (normally `/usr/bin/exteplayer3`).
+
+In `[env]`, use `NAME VALUE` or `NAME` for an empty value. The first whitespace
+separates the name from the value, whose internal spaces are preserved. Names
+must start with an ASCII letter or underscore and contain only ASCII letters,
+digits, and underscores. Later entries for a name override earlier ones. The
+player inherits Enigma2's environment with these overrides applied only to the
+child, using `/usr/bin/env` without a shell; this executable is required when
+overrides are present. Settings-screen detection uses the same binary and
+environment. When overrides are present, the player path cannot contain `=`,
+because `env` would interpret it as another environment assignment.
 
 Global entries are prepended to the caller's arguments. If a global option name
 exactly matches a caller argument element, all global entries for that name are
@@ -82,12 +111,13 @@ omitted. Pass caller options and values as separate elements (for example
 aliases are not normalized. Other repeated global entries retain their file
 order. Caller arguments are never changed.
 
-A missing file is normal. Other read/decoding errors, NUL characters, or invalid
-option names are reported through the plugin's traceback logging, and the entire
-config is ignored for that request. Names must start with a dash and cannot be
+A missing file is normal. Other read/decoding errors, NUL characters, unknown or
+malformed sections, invalid environment names, or invalid option names are
+reported through the plugin's traceback logging, and the entire config is
+ignored for that request. Option names must start with a dash and cannot be
 just `-` or `--`; supported options and their value requirements remain the
 responsibility of exteplayer3. The settings screen can create this file when
-saving non-default options.
+saving non-default options and preserves the other sections when saving.
 
 ### Settings Screen
 

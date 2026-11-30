@@ -103,6 +103,27 @@ class RequestApiTest(unittest.TestCase):
 				self.assertEqual(request.argv, ("-u", value))
 				self.assertEqual(request.debug, path != ref.getPath())
 
+	def test_sectioned_config_is_snapshotted_with_request(self):
+		path = self.api.makeRequestUrl("url", ("-u", "Caller"))
+		with mock.patch("plugin.api.open", mock.mock_open(read_data=(
+				"-u Default\n[dirs]\n/first\n/second\n[env]\nNAME value with spaces\nEMPTY\n"
+				"[parameters]\n-v\n"))):
+			request = self.api.consumeRequest(path)
+		self.assertEqual(request.argv, ("-v", "-u", "Caller"))
+		self.assertEqual(request.directories, ("/first", "/second"))
+		self.assertEqual(request.environment, (("NAME", "value with spaces"), ("EMPTY", "")))
+
+	def test_invalid_section_discards_all_config(self):
+		path = self.api.makeRequestUrl("url", ("-u", "Caller"))
+		for content in ("-v\n[unknown]\n", "[env]\nBAD=NAME value\n", "[dirs]\n/path\0bad\n"):
+			with self.subTest(content=content), mock.patch(
+					"plugin.api.open", mock.mock_open(read_data=content)), mock.patch.object(
+					self.api.traceback, "print_exc") as report:
+				request = self.api.consumeRequest(path)
+				self.assertEqual((request.argv, request.directories, request.environment),
+					(("-u", "Caller"), (), ()))
+				report.assert_called_once_with()
+
 	def test_global_config_missing_file_is_silent(self):
 		with mock.patch.object(self.api.traceback, "print_exc") as report:
 			path = self.api.makeRequestUrl("url", ("-u", "Caller"))

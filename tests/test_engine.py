@@ -153,7 +153,35 @@ class EngineTest(unittest.TestCase):
 		self.addCleanup(engine.close)
 		self.assertEqual(engine.start(), 0)
 		self.assertEqual(engine.console.executed, (
-			"/usr/bin/exteplayer3", "url", "-x", "$(literal); value", "-v", "-u", "Caller"))
+			"/usr/bin/exteplayer3", "/usr/bin/exteplayer3", "url", "-x", "$(literal); value", "-v", "-u", "Caller"))
+
+	def test_sectioned_config_launches_selected_player_with_child_environment(self):
+		api = importlib.import_module("plugin.api")
+		path = api.makeRequestUrl("url", ("-u", "Caller"))
+		with mock.patch("plugin.api.open", mock.mock_open(read_data=(
+				"[dirs]\n/opt/player\n[env]\nFOO literal value\nEMPTY\n[parameters]\n-v\n"))):
+			request = api.consumeRequest(path)
+		with mock.patch.object(self.engine_module, "playerExecutable", return_value="/opt/player/exteplayer3") as select:
+			engine = self.engine_module.PlayerEngine(
+				FakeBridge(), request, console_factory=FakeConsole, timer_factory=FakeTimer)
+			self.addCleanup(engine.close)
+			self.assertEqual(engine.start(), 0)
+		select.assert_called_once_with(("/opt/player",), "/usr/bin/exteplayer3")
+		self.assertEqual(engine.console.executed, (
+			"/usr/bin/env", "/usr/bin/env", "FOO=literal value", "EMPTY=",
+			"/opt/player/exteplayer3", "url", "-v", "-u", "Caller"))
+
+	def test_environment_launcher_error_is_reported(self):
+		request = types.SimpleNamespace(url="url", argv=(), environment=(("NAME", "value"),))
+		bridge = FakeBridge()
+		engine = self.engine_module.PlayerEngine(
+			bridge, request, console_factory=FakeConsole, timer_factory=FakeTimer)
+		with mock.patch.object(self.engine_module, "playerCommand", side_effect=OSError("missing env")), \
+				mock.patch.object(self.engine_module.traceback, "print_exc") as report:
+			self.assertEqual(engine.start(), -1)
+		report.assert_called_once_with()
+		self.assertEqual(bridge.events, ["error"])
+		self.assertIsNone(engine.console)
 
 	def makeEngine(self, argv=("-u", "Agent; $(touch /tmp/no)")):
 		bridge = FakeBridge()
@@ -469,7 +497,7 @@ class EngineTest(unittest.TestCase):
 		engine, bridge = self.makeEngine()
 		self.assertEqual(engine.start(), 0)
 		self.assertEqual(engine.console.executed, (
-			"/usr/bin/exteplayer3", "https://example.test/live", "-u", "Agent; $(touch /tmp/no)"))
+			"/usr/bin/exteplayer3", "/usr/bin/exteplayer3", "https://example.test/live", "-u", "Agent; $(touch /tmp/no)"))
 
 	def test_feedback_includes_known_unknown_and_multiple_keys(self):
 		feedback = []
@@ -598,7 +626,7 @@ class EngineTest(unittest.TestCase):
 			engine = self.engine_module.PlayerEngine(
 				FakeBridge(), request, console_factory=FakeConsole, timer_factory=FakeTimer)
 			self.assertEqual(engine.start(), 0)
-			self.assertEqual(engine.console.executed, ("/usr/bin/exteplayer3", url, *argv))
+			self.assertEqual(engine.console.executed, ("/usr/bin/exteplayer3", "/usr/bin/exteplayer3", url, *argv))
 			engine.close()
 
 	def test_state_and_subtitle_messages_are_forwarded(self):

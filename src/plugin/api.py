@@ -10,7 +10,7 @@ from uuid import uuid4
 from enigma import eServiceReference
 
 from . import SERVICE_TYPE
-from .playerconfig import CONFIG_PATH, parseConfigLine
+from .playerconfig import CONFIG_PATH, parseConfig
 
 _REQUEST_SCHEME = "exteplayerservice://"
 _HTTP_REQUEST_SCHEME = "http://exteplayerservice/"
@@ -117,6 +117,8 @@ class PlaybackRequest(NamedTuple):
 	debug: bool
 	controller: Optional[PlayerController] = None
 	space: Optional[str] = None
+	directories: tuple = ()
+	environment: tuple = ()
 
 
 def setDebug(enabled):
@@ -242,16 +244,17 @@ def _withGlobalConfig(request):
 	argv = []
 	try:
 		with open(CONFIG_PATH, encoding="utf-8") as config:
-			for line_number, line in enumerate(config, 1):
-				parts = parseConfigLine(line, line_number)
-				if parts and parts[0] not in request.argv:
-					argv.extend(parts)
+			parameters, directories, environment = parseConfig(config)
+		for parts in parameters:
+			if parts[0] not in request.argv:
+				argv.extend(parts)
 	except FileNotFoundError:
 		return request
 	except (OSError, ValueError):
 		traceback.print_exc()
 		return request
-	return request._replace(argv=tuple(argv) + request.argv)
+	return request._replace(argv=tuple(argv) + request.argv,
+		directories=directories, environment=environment)
 
 
 def consumeRequest(path):
