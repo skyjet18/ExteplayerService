@@ -45,6 +45,15 @@ To retain SID/TSID/ONID information for EPG lookup, pass the original service:
 ref = makeServiceReference(url, arguments, base_ref=original_ref)
 ```
 
+EPG requires an EPG-enabled native build and matching events already present in
+Enigma2's EPG cache; supplying a reference does not import EPG data.
+The playing service's `info().getEvent(0)` and `getEvent(1)` return cached now
+and next events after player startup. Static information from
+`eServiceCenter.getInstance().info(ref).getEvent(ref, timestamp)` queries the
+EPG cache directly for URI references, including runtime tokens and HTTP
+requests. Its second argument is a Unix timestamp (`-1` for now), not a
+now/next selector.
+
 References created by this API are runtime-only and one-shot. Playback consumes
 the associated request, so they must not be saved in bouquets or reused.
 

@@ -14,6 +14,7 @@
 #include <lib/base/init.h>
 #include <lib/base/init_num.h>
 #include <lib/gdi/gpixmap.h>
+#include <lib/service/event.h>
 #include <lib/service/service.h>
 #ifdef HAVE_EPG
 #include <lib/dvb/epgcache.h>
@@ -580,7 +581,24 @@ public:
 	int getInfo(const eServiceReference &, int) override { return iServiceInformation::resNA; }
 	int isPlayable(const eServiceReference &, const eServiceReference &, bool) override { return 1; }
 	long long getFileSize(const eServiceReference &) override { return 0; }
-	RESULT getEvent(const eServiceReference &, ePtr<eServiceEvent> &, time_t) override { return -1; }
+	RESULT getEvent(const eServiceReference &ref, ePtr<eServiceEvent> &event, time_t startTime) override {
+		event = nullptr;
+#ifdef HAVE_EPG
+		if (ref.path.find("://") != std::string::npos) {
+			eEPGCache *cache = eEPGCache::getInstance();
+			if (cache) {
+				eServiceReference epgReference(ref);
+				epgReference.type = 4097;
+				epgReference.path.clear();
+				return cache->lookupEventTime(epgReference, startTime, event);
+			}
+		}
+#else
+		(void)ref;
+		(void)startTime;
+#endif
+		return -1;
+	}
 };
 
 DEFINE_REF(eStaticExteplayerInfo);
