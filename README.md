@@ -6,6 +6,9 @@ ExteplayerService is a small Enigma2 SystemPlugin that registers service type
 Most behavior is implemented in Python. The native extension only adapts the
 Enigma2 service interfaces, EPG objects, events, and Pango subtitle output.
 
+## Usability
+This is an early phase of development. Testing, patches and feedback are welcome.
+
 ## Features
 
 - Per-playback exteplayer3 argument vectors, passed without a shell.
@@ -322,6 +325,17 @@ make install DESTDIR=/path/to/staging
 
 For cross builds, set `PKG_CONFIG`, `PKG_CONFIG_PATH`, and `PYTHON_CONFIG` to
 the target SDK tools.
+
+### BitBake
+
+The repository root contains recipes for OpenPLi 9.2 and OpenATV:
+`exteplayerservice-openpli-9.2.bb` and
+`exteplayerservice-openatv.bb`. Copy the appropriate recipe into your
+layer's `recipes-exteplayer/exteplayerservice/` directory, then build it with
+`bitbake exteplayerservice`. Use only one of the recipes in a build; the
+OpenPLi 9.2 recipe uses the older underscore override syntax, while the
+OpenATV recipe uses colon overrides. Both recipes use `AUTOREV` to fetch the
+latest commit from the `main` branch at build time.
 
 ## Compatibility
 
