@@ -460,6 +460,9 @@ RESULT eServiceExteplayer::getName(std::string &name) {
 	name = reference.getName();
 	if (name.empty())
 		name = url;
+		size_t n = name.rfind('/');
+		if (n != std::string::npos)
+			name = name.substr(n + 1);
 	return 0;
 }
 
