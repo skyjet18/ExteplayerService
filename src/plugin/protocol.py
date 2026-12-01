@@ -10,6 +10,7 @@ COMMAND_AUDIO_LIST = "al\n"
 COMMAND_AUDIO_CURRENT = "ac\n"
 COMMAND_SUBTITLE_LIST = "sl\n"
 COMMAND_SUBTITLE_CURRENT = "sc\n"
+COMMAND_CHAPTER_LIST = "cl\n"
 
 
 def audioSelect(track_id):

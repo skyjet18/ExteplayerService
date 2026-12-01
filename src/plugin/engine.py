@@ -40,6 +40,7 @@ class PlayerEngine:
 		self.current_audio_id = None
 		self.subtitle_tracks = []
 		self.current_subtitle_id = None
+		self.cut_list = []
 		self.subtitles_enabled = False
 		self.subtitle_messages = []
 		self.visible_subtitle = None
@@ -167,7 +168,7 @@ class PlayerEngine:
 				return
 			for command in (protocol.COMMAND_LENGTH, protocol.COMMAND_AUDIO_LIST,
 					protocol.COMMAND_AUDIO_CURRENT, protocol.COMMAND_SUBTITLE_LIST,
-					protocol.COMMAND_SUBTITLE_CURRENT):
+					protocol.COMMAND_SUBTITLE_CURRENT, protocol.COMMAND_CHAPTER_LIST):
 				self._write(command)
 			self.poll_timer.start(self.POLL_INTERVAL_MS)
 		elif key == "PLAYBACK_PAUSE" and self._success(value):
@@ -205,6 +206,22 @@ class PlayerEngine:
 		elif key == "s_l" and isinstance(value, list):
 			self.subtitle_tracks = [self._track(track) for track in value]
 			self.bridge.emit("subtitle_tracks")
+		elif key == "c_l":
+			if not isinstance(value, list):
+				raise ValueError("Invalid chapter list: expected a list")
+			starts = set()
+			for chapter in value:
+				if not isinstance(chapter, dict):
+					raise ValueError("Invalid chapter: expected an object")
+				start = chapter.get("s")
+				if type(start) is not int or not 0 <= start <= ((1 << 63) - 1) // 90:
+					raise ValueError("Invalid chapter start: expected non-negative integer milliseconds within PTS range")
+				if start:
+					starts.add(start)
+			cut_list = [(start * 90, 2) for start in sorted(starts)]
+			if cut_list != self.cut_list:
+				self.cut_list = cut_list
+				self.bridge.emit("cue_sheet")
 		elif key == "s_c":
 			self.current_subtitle_id = value.get("id")
 		elif key == "s_s" and self._success(value):

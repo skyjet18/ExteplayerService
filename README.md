@@ -14,6 +14,7 @@ This is an early phase of development. Testing, patches and feedback are welcome
 - Per-playback exteplayer3 argument vectors, passed without a shell.
 - Pause, resume, seek, fast-forward, duration, and position reporting.
 - Audio and subtitle track discovery and selection.
+- Read-only chapter marks exposed through Enigma2's cue-sheet interface.
 - Text subtitle messages read from exteplayer3 and forwarded to Enigma2.
 - Now/next EPG lookup when the caller supplies an existing service reference.
 - Movie-list action and a small availability/debug screen.
@@ -301,6 +302,24 @@ Ordinary type-5003 file/URL paths are also reusable and are forwarded unchanged
 to exteplayer3 with any global defaults, for example
 `eServiceReference(SERVICE_TYPE, 0, "/media/hdd/movie.ts")`. Reserved request prefixes
 retain their semantics; invalid payloads or private tokens never fall back to media.
+
+## Chapters
+
+The playing service's `cueSheet().getCutList()` returns chapter starts reported
+by exteplayer3 as sorted, unique `(pts, 2)` tuples (`iCueSheet.cutMark`).
+Chapter starts are converted from milliseconds to 90 kHz PTS; the chapter at
+time zero is omitted. Chapter ends and titles are not exposed by this interface.
+
+The list is empty until chapters arrive. The plugin accepts unsolicited `c_l`
+responses and requests `cl` once after playback starts; it does not poll chapters
+or request them when reading the cue sheet. Changed marks emit
+`evCuesheetChanged`, and an empty response clears the list. Malformed chapter
+responses are logged without replacing the last valid marks.
+
+The returned list is a copy. Chapters are read-only: `setCutList()` and
+`setCutListEnable()` leave them unchanged. User bookmarks, resume marks, cut
+execution, and `.cuts` file persistence are not supported. Chapter navigation
+uses Enigma2's existing seek controls.
 
 ## Subtitles
 

@@ -66,6 +66,7 @@ class eServiceExteplayer : public sigc::trackable,
 		public iAudioTrackSelection,
 		public iAudioChannelSelection,
 		public iSubtitleOutput,
+		public iCueSheet,
 		public iServiceInformation {
 	DECLARE_REF(eServiceExteplayer);
 
@@ -91,7 +92,7 @@ public:
 	RESULT frontendInfo(ePtr<iFrontendInformation> &ptr) override { ptr = nullptr; return -1; }
 	RESULT timeshift(ePtr<iTimeshiftService> &ptr) override { ptr = nullptr; return -1; }
 	RESULT tap(ePtr<iTapService> &ptr) override { ptr = nullptr; return -1; }
-	RESULT cueSheet(ePtr<iCueSheet> &ptr) override { ptr = nullptr; return -1; }
+	RESULT cueSheet(ePtr<iCueSheet> &ptr) override { ptr = this; return 0; }
 	RESULT audioDelay(ePtr<iAudioDelay> &ptr) override { ptr = nullptr; return -1; }
 	RESULT rdsDecoder(ePtr<iRdsDecoder> &ptr) override { ptr = nullptr; return -1; }
 	RESULT stream(ePtr<iStreamableService> &ptr) override { ptr = nullptr; return -1; }
@@ -122,6 +123,11 @@ public:
 	RESULT disableSubtitles() override;
 	RESULT getCachedSubtitle(SubtitleTrack &track) override;
 	RESULT getSubtitleList(std::vector<SubtitleTrack> &tracks) override;
+
+	PyObject *getCutList() override;
+	// Chapters are read-only; user edits and cut execution are unsupported.
+	void setCutList(ePyObject) override {}
+	void setCutListEnable(int) override {}
 
 	RESULT getName(std::string &name) override;
 #ifdef HAVE_EPG
@@ -349,6 +355,21 @@ PyObject *eServiceExteplayer::listAttribute(const char *name) const {
 	return list;
 }
 
+PyObject *eServiceExteplayer::getCutList() {
+	GilLock lock;
+	if (!engine)
+		return PyList_New(0);
+	PyObject *list = listAttribute("cut_list");
+	if (!list) {
+		if (!PyErr_Occurred())
+			PyErr_SetString(PyExc_TypeError, "ExteplayerService cut_list must be a list");
+		return nullptr;
+	}
+	PyObject *result = PyList_GetSlice(list, 0, PyList_Size(list));
+	Py_DECREF(list);
+	return result;
+}
+
 int eServiceExteplayer::trackCount(const char *name) const {
 	GilLock lock;
 	PyObject *list = listAttribute(name);
@@ -506,6 +527,8 @@ void eServiceExteplayer::emit(const std::string &event) {
 		events(this, evSOF);
 	} else if (event == "error") {
 		events(this, evUser + 12);
+	} else if (event == "cue_sheet") {
+		events(this, evCuesheetChanged);
 	} else if (event == "updated_info" || event == "audio_tracks" || event == "subtitle_tracks") {
 		events(this, evUpdatedInfo);
 		if (event == "updated_info")

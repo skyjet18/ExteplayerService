@@ -1,5 +1,6 @@
 import gc
 import importlib
+import json
 import os
 import signal
 import subprocess
@@ -433,6 +434,7 @@ class EngineTest(unittest.TestCase):
 		self.assertFalse(engine.started)
 		self.assertIsNone(engine.poll_timer.started)
 		self.assertEqual(bridge.events, [])
+		self.assertEqual(engine.console.writes, ["q\n"])
 
 	def test_real_children_are_reaped_after_close_and_timeout(self):
 		programs = (
@@ -638,6 +640,89 @@ class EngineTest(unittest.TestCase):
 		self.assertEqual(engine.selectSubtitleTrack(0), 0)
 		engine._stderrAvail(b'{"s_a":{"s":1000,"e":2200,"t":"Hello"}}\n{"J":{"ms":1200}}\n')
 		self.assertEqual(bridge.subtitles[-1], ("Hello", 1000))
+
+	def test_chapter_discovery_requests_list_once_without_polling_it(self):
+		engine, bridge = self.makeEngine(())
+		engine.start()
+		self.assertEqual(engine.cut_list, [])
+		engine._stderrAvail(b'{"PLAYBACK_PLAY":{"sts":0}}\n')
+		self.assertEqual(engine.console.writes.count("cl\n"), 1)
+		engine._poll()
+		engine._poll()
+		self.assertEqual(engine.console.writes.count("cl\n"), 1)
+
+	def test_unsolicited_chapters_are_converted_to_cue_marks(self):
+		engine, bridge = self.makeEngine(())
+		starts = [
+			0, 121121, 237070, 498248, 759842, 916916, 1093050, 1222721,
+			1583624, 1684683, 1894142, 2216339, 2391723, 2750998, 2973679,
+			3279985, 3495575, 3758755, 3878082, 3982312, 4156527, 4315061,
+			4436390, 4750871, 5175212, 5408236, 5610021, 5882251, 6021891,
+			6273767, 6494071, 7037113, 7154147, 7419996, 7527561, 7722131,
+		]
+		chapters = [
+			{"id": index, "s": start, "e": end, "t": "Chapter %d" % index}
+			for index, (start, end) in enumerate(zip(starts, starts[1:] + [8301515]))
+		]
+		message = (json.dumps({"c_l": chapters}) + "\n").encode()
+		engine._stderrAvail(message[:100])
+		self.assertEqual(bridge.events, [])
+		engine._stderrAvail(message[100:])
+		self.assertEqual(engine.cut_list, [(start * 90, 2) for start in starts[1:]])
+		self.assertEqual(engine.cut_list[0], (10900890, 2))
+		self.assertEqual(len(engine.cut_list), 35)
+		self.assertEqual(bridge.events, ["cue_sheet"])
+		self.assertFalse(engine.started)
+
+	def test_chapter_updates_normalize_replace_and_clear_marks(self):
+		engine, bridge = self.makeEngine(())
+		observed = []
+		with mock.patch.object(bridge, "emit", side_effect=lambda event: observed.append(
+				(event, list(engine.cut_list)))):
+			engine._stderrAvail(b'{"c_l":[{"s":2000},{"s":0},{"s":1000},{"s":2000}]}\n')
+			engine._stderrAvail(b'{"c_l":[{"s":1000},{"s":2000}]}\n')
+			engine._stderrAvail(b'{"c_l":[{"s":30000000}]}\n')
+			engine._stderrAvail(b'{"c_l":[]}\n')
+			engine._stderrAvail(b'{"c_l":[]}\n')
+		self.assertEqual(observed, [
+			("cue_sheet", [(90000, 2), (180000, 2)]),
+			("cue_sheet", [(2700000000, 2)]),
+			("cue_sheet", []),
+		])
+		self.assertEqual(engine.cut_list, [])
+
+	def test_malformed_chapters_are_logged_without_replacing_marks(self):
+		engine, bridge = self.makeEngine(())
+		engine._stderrAvail(b'{"c_l":[{"s":121121}]}\n')
+		max_start = ((1 << 63) - 1) // 90
+		invalid = (
+			None, {}, "chapters", [None], [1], [{}],
+			[{"s": -1}], [{"s": 1.5}], [{"s": "1000"}], [{"s": True}],
+			[{"s": max_start + 1}], [{"s": 2000}, {"s": -1}],
+		)
+		for chapters in invalid:
+			with self.subTest(chapters=chapters), mock.patch.object(
+					self.engine_module.traceback, "print_exc") as report:
+				engine._stderrAvail((json.dumps({"c_l": chapters}) + "\n").encode())
+				report.assert_called_once_with()
+				self.assertEqual(engine.cut_list, [(10900890, 2)])
+				self.assertEqual(bridge.events, ["cue_sheet"])
+		engine._stderrAvail((json.dumps({"c_l": [{"s": max_start}]}) + "\n").encode())
+		self.assertEqual(engine.cut_list, [(max_start * 90, 2)])
+
+	def test_chapter_feedback_remains_available_to_controllers(self):
+		feedback = []
+		engine, controller = self.makeControlledEngine((
+			("c_l", lambda key, value: feedback.append((key, value))),
+		))
+		engine.start()
+		self.assertEqual(controller.sendCommand("cl"), 0)
+		self.assertEqual(engine.console.writes, ["cl\n"])
+		chapters = [{"id": 0, "s": 0, "e": 1000, "t": "Start"},
+			{"id": 1, "s": 1000, "e": 2000, "t": "Next"}]
+		engine._stderrAvail((json.dumps({"c_l": chapters}) + "\n").encode())
+		self.assertEqual(engine.cut_list, [(90000, 2)])
+		self.assertEqual(feedback, [("c_l", chapters)])
 
 	def test_cached_media_state_and_controls(self):
 		engine, bridge = self.makeEngine(())
