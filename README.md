@@ -18,6 +18,9 @@ This is an early phase of development. Testing, patches and feedback are welcome
 - Now/next EPG lookup when the caller supplies an existing service reference.
 - Movie-list action and a small availability/debug screen.
 
+Seek controls become available once exteplayer3 reports a positive duration for
+a local file or network stream. Streams with no known duration remain unseekable.
+
 The plugin does not inspect subtitle files, parse SRT files, explore HLS master
 playlists, replace ServiceMP3, or support GstPlayer.
 

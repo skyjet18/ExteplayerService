@@ -177,6 +177,7 @@ class ExteplayerServiceSettings(Screen, ConfigListScreen):
 class ExteplayerMoviePlayer(MoviePlayer):
 	def __init__(self, session, service):
 		MoviePlayer.__init__(self, session, service)
+		self.skinName = ["ServiceAppPlayer", "MoviePlayer"]
 		self.servicelist = InfoBar.instance and InfoBar.instance.servicelist
 
 

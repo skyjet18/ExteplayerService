@@ -505,6 +505,8 @@ void eServiceExteplayer::emit(const std::string &event) {
 		events(this, evUser + 12);
 	} else if (event == "updated_info" || event == "audio_tracks" || event == "subtitle_tracks") {
 		events(this, evUpdatedInfo);
+		if (event == "updated_info")
+			events(this, evSeekableStatusChanged);
 	}
 }
 
