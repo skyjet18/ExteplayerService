@@ -177,8 +177,14 @@ class PlayerEngine:
 			self.paused = False
 			self.bridge.emit("resume")
 		elif key == "PLAYBACK_LENGTH" and self._success(value):
-			self.length_ms = int(float(value.get("length", 0)) * 1000)
-			self.bridge.emit("updated_info")
+			length_ms = int(float(value.get("length", 0)) * 1000)
+			if length_ms != self.length_ms:
+				need_update = True
+			else:
+				need_update = False
+			self.length_ms = length_ms
+			if need_update:
+				self.bridge.emit("updated_info")
 		elif key == "J":
 			self.position_ms = int(value.get("ms", 0))
 			self._updateSubtitle()
